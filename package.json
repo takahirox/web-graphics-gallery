@@ -5,7 +5,8 @@
   "scripts": {
     "build": "bash scripts/build.sh",
     "test": "node --test tests/*.test.js && node tests/browser.js",
-    "preview": "node scripts/preview.js"
+    "preview": "node scripts/preview.js",
+    "benchmark": "node tests/measure.js"
   },
   "devDependencies": {
     "playwright": "1.66.0"

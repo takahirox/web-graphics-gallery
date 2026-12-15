@@ -1,0 +1,119 @@
+import { launchOptions } from './browser-config.js';
+import { chromium } from 'playwright';
+import { preview } from '../scripts/preview.js';
+import { mkdir, writeFile } from 'node:fs/promises';
+
+const width = Number(process.env.WIDTH || 480);
+if (![480, 960].includes(width)) throw Error('Use WIDTH=480 or 960');
+const out = 'evidence/measure' + (process.env.STAGE || '') + width;
+await mkdir(out, { recursive: true });
+const { server, url } = await preview();
+const browser = await chromium.launch(launchOptions);
+try {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/main.js', (r) => r.fulfill({ body: '', contentType: 'text/javascript' }));
+  // Measure individual costs without exposing switches to visitors.
+  if (process.env.STAGE) {
+    await page.route('**/renderer.js', async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const variants = {
+        rebuild: ['const update = cachedSun', 'cachedSun = undefined; const update = cachedSun'],
+        full: ['Math.ceil(x / 2)', 'Math.ceil(x)'],
+      };
+      const [from, to] = variants[process.env.STAGE];
+      if (!source.includes(from)) throw Error('Stage source changed');
+      await route.fulfill({ response, body: source.replace(from, to) });
+    });
+  }
+  await page.goto(url + 'cathedral/');
+  console.log(
+    browser.version(),
+    await page.evaluate(async () => {
+      window.canvas = document.querySelector('canvas');
+      window.scene = await (
+        await import('./renderer.js')
+      ).renderer(canvas, (e) => console.error(e.message));
+      return [scene.adapter.vendor, scene.adapter.architecture, scene.triangles];
+    }),
+  );
+  for (const name of process.argv.slice(2).length
+    ? process.argv.slice(2)
+    : ['center', 'offset', 'aisle', 'reverse', 'sun', 'detail', 'pool', 'entrance', 'vault']) {
+    const result = await page.evaluate(
+      async ([name, width]) => {
+        function view(i) {
+          const x = (name === 'offset' ? 3 : 0) + 0.25 * Math.sin(i * 0.3);
+          const views = {
+            aisle: [[7.1, 1.85, 9], -0.12, 0.14],
+            reverse: [[2, 1.85, 8], Math.PI + 0.27, 0.32],
+            detail: [[4.5, 1.85, 4], 0.43, 0.4],
+            pool: [[0, 1.85, 6.9], 0, -0.71],
+            vault: [[1, 1.85, 4], -0.35, 1.39],
+            entrance: [[0, 1.85, 10.5], 0, 0.11],
+          };
+          const [eye, yaw, pitch] = views[name] || [
+            [x, 2.65, Math.sqrt(11.5 ** 2 - x * x)],
+            -Math.asin(x / 11.5),
+            Math.atan(0.51 / 11.5),
+          ];
+          return {
+            eye,
+            yaw: yaw + (views[name] ? x * 0.1 : 0),
+            pitch,
+            sun: name === 'sun' ? -36 : 15,
+            dispersion: 1,
+          };
+        }
+        const times = [],
+          passes = [];
+        for (let i = 0; i < 36; i++) {
+          const camera = view(i);
+          const start = performance.now();
+          scene.draw([width, (width * 9) / 16], camera, true, true);
+          await scene.queue.onSubmittedWorkDone();
+          const elapsed = performance.now() - start;
+          await scene.timer?.pending;
+          if (i >= 6) {
+            times.push(elapsed);
+            if (scene.timer?.ms) passes.push(scene.timer.ms);
+          }
+        }
+        const sorted = times.toSorted((a, b) => a - b);
+        const median = (values) => {
+          const sorted = values.toSorted((a, b) => a - b);
+          const mid = Math.floor(sorted.length / 2);
+          return (sorted[mid] + sorted[sorted.length - 1 - mid]) / 2;
+        };
+        const summary = {
+          name,
+          width,
+          median: median(times),
+          p90: sorted[26],
+          p95: sorted[28],
+          fps: 30000 / times.reduce((a, b) => a + b),
+          gpuMedian: passes.length ? [0, 1, 2].map((j) => median(passes.map((p) => p[j]))) : null,
+        };
+        const start = performance.now();
+        for (let i = 0; i < 8; i++) scene.draw([960, 540], view(0), i === 0);
+        await scene.queue.onSubmittedWorkDone();
+        summary.stillMs = performance.now() - start;
+        return { summary, times, passes, image: canvas.toDataURL('image/jpeg', 0.95) };
+      },
+      [name, width],
+    );
+    if (errors.length) throw Error(errors.join('\n'));
+    console.log(result.summary);
+    const { image, ...data } = result;
+    await writeFile(out + '/' + name + '.jpg', Buffer.from(image.split(',')[1], 'base64'));
+    await writeFile(out + '/' + name + '.json', JSON.stringify(data, null, 2));
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
