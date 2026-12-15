@@ -15,4 +15,4 @@ cp LICENSE dist/LICENSE.txt
 cp -R experiments/cathedral/site/. dist/cathedral/
 em++ experiments/cathedral/scene.cpp -std=c++17 -O3 -Wall -Wextra -Werror \
   -fno-exceptions -fno-rtti --no-entry -sSTANDALONE_WASM \
-  -Wl,--export=build -Wl,--export=nodes -o dist/cathedral/scene.wasm
+  -Wl,--export=build -Wl,--export=vertices -Wl,--export=planes -Wl,--export=opaque -Wl,--export=room -Wl,--export=glass -o dist/cathedral/scene.wasm

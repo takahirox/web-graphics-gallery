@@ -3,51 +3,65 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Adaptive, resolution } from '../experiments/cathedral/site/quality.js';
 
-test('compiled scene encloses every child and skips exactly one subtree', async () => {
+import { reset, walk } from '../experiments/cathedral/site/walk.js';
+
+test('WASM exports finite triangles and consistent convex glass planes', async () => {
   const { instance } = await WebAssembly.instantiate(await readFile('dist/cathedral/scene.wasm'));
-  const wasm = instance.exports;
-  wasm._initialize();
-  assert.equal(wasm.build(), 251);
-  const tree = new Float32Array(wasm.memory.buffer, wasm.nodes(), 251 * 12);
-  const row = (i) => tree.slice(12 * i, 12 * (i + 1));
-  assert.deepEqual([...row(0).slice(0, 8)], [-10, -1, -15, 251, 10, 15, 15, 0]);
-  let leaves = 0;
-  function visit(i, parent) {
-    const n = row(i);
-    assert.ok(n.length === 12 && n.every(Number.isFinite));
-    for (const axis of [0, 1, 2]) {
-      assert.ok(n[axis] < n[axis + 4]);
-      assert.ok(parent[axis] <= n[axis] && parent[axis + 4] >= n[axis + 4]);
-    }
-    let end = i + 1;
-    if (n[7] === 0) {
-      end = visit(end, n);
-      end = visit(end, n);
-    } else {
-      leaves++;
-      assert.ok(n[7] >= 1 && n[7] <= 6);
-      assert.ok(Math.abs(Math.hypot(n[10], n[11]) - 1) < 1e-6);
-    }
-    assert.equal(n[3], end);
-    return end;
-  }
-  assert.equal(visit(0, row(0)), 251);
-  assert.equal(leaves, 126);
-  // Downward ray from (0,1,0) hits the central brass disc before the stone.
-  let y = -Infinity,
-    material;
-  for (let i = 0; i < 251; i++) {
-    const n = row(i);
-    if (n[7] && n[0] <= 0 && n[4] >= 0 && n[2] <= 0 && n[6] >= 0 && n[5] <= 1 && n[5] > y) {
-      y = n[5];
-      material = n[7];
+  const w = instance.exports;
+  w._initialize();
+  const count = w.build();
+  const vertices = new Float32Array(w.memory.buffer, w.vertices(), count * 8);
+  const planes = new Float32Array(w.memory.buffer, w.planes(), 24 * 4);
+  assert.ok(vertices.every(Number.isFinite));
+  assert.ok(count > 30000 && count === w.glass() + 6);
+  const faces = new Set();
+  for (let i = 0; i < count; i++) {
+    const [x, y, z, m, nx, ny, nz] = vertices.subarray(i * 8, i * 8 + 7);
+    assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 0.0001);
+    if (i < w.opaque()) assert.ok(m <= 5);
+    else if (i < w.room()) assert.ok(m === 6 || m === 7);
+    else if (i >= w.glass()) assert.equal(m, 9);
+    else {
+      assert.equal(m, 8);
+      for (let j = 0; j < planes.length; j += 4) {
+        const [a, b, c, h] = planes.subarray(j, j + 4);
+        const error = x * a + (y - 2.96) * b + z * c - h;
+        assert.ok(error < 0.0001);
+        if (a * nx + b * ny + c * nz > 0.9999) {
+          assert.ok(Math.abs(error) < 0.0001);
+          faces.add(j);
+        }
+      }
     }
   }
-  assert.equal(material, 6);
-  assert.ok(Math.abs(y - 0.465) < 1e-5);
-  const before = tree.slice();
-  wasm.build();
-  assert.deepEqual(tree, before);
+  assert.equal(faces.size, 24);
+  const snapshot = vertices.slice();
+  assert.equal(w.build(), count);
+  assert.deepEqual(vertices, snapshot);
+});
+
+test('walk all the way around the pool, slide and stop at masonry', () => {
+  const v = {};
+  reset(v);
+  walk(v, 0, 1, 10);
+  assert.ok(v.eye[2] >= 6.8 && v.eye[2] < 6.9);
+  walk(v, 0, -1, 0.8);
+  walk(v, 1, 0, 2);
+  walk(v, 0, 1, 10);
+  assert.ok(v.eye[2] < -15 && v.eye[2] >= -15.15);
+  walk(v, -1, 0, 10);
+  assert.ok(v.eye[0] < -8.3 && v.eye[0] >= -8.42);
+  walk(v, 0, -1, 12);
+  assert.ok(v.eye[2] > 15 && v.eye[2] <= 15.15);
+  reset(v);
+  walk(v, 1, 0, 5.55 / 3.6);
+  walk(v, 0, 1, 1);
+  assert.ok(v.eye[2] >= 8.62 && v.eye[2] < 8.71);
+  assert.equal(v.eye[1], 1.85);
+  reset(v);
+  v.yaw = Math.PI / 2;
+  for (let i = 0; i < 60; i++) walk(v, 0, 1, 1 / 60);
+  assert.ok(Math.abs(v.eye[0] - 3.6) < 0.00001);
 });
 
 test('adaptive scale responds to sustained slow and fast frames within bounds', () => {

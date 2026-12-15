@@ -39,16 +39,18 @@ Opening HTML via `file:` can block module, shader and WASM requests.
 
 ## The Light Cathedral
 
-Launch the experiment and drag across the image to orbit and change height.
-Pinch or scroll to zoom. With the canvas focused, use the arrow keys and
-`+` or `-`. Press `R` or use the reset arrow to restore the camera.
+Walk with **WASD** and drag or hold the arrow keys to look around.
+On touchscreens move the left stick and drag anywhere on the scene to look.
+Walk sideways before reaching the pool to enter either aisle. Press **R** or
+use the reset arrow to return to the entrance.
 Tab to the sliders to move the sun or vary the glass dispersion.
 The quality menu sets the pixel budget. The pulse icon shows diagnostics.
 The camera button accumulates 16 samples at higher resolution. Use **Save PNG**
 when ready and **Done** to resume. **Gallery** returns to the collection.
 
-The live scene requires WebGL 2 and WebAssembly. If either fails, the page
-explains the failure and links to the labeled still.
+The live scene needs WebGPU, WebAssembly and a secure context (HTTPS or
+localhost). Availability depends on the browser, device and driver. An
+unavailable device or failed scene load shows an alert and a gallery link.
 See the [sample captures](docs/cathedral/README.md) and [rendering notes](experiments/cathedral/README.md) for the optical
 approximations, data format and performance limits.
 
@@ -69,12 +71,15 @@ approximations, data format and performance limits.
 ## Validation and publication
 
 `npm test` runs Node tests on the built module and quality controller, then
-Playwright Chromium with software WebGL 2 against a temporary loopback server.
+Playwright Chromium with the SwiftShader WebGPU adapter against a temporary loopback server.
 The suite exercises both desktop and emulated touch viewports. Inspect
 `evidence/browser/` for screenshots and `results.json` for device context,
-frame intervals, pixel differences and buffer sizes. Tests fail on browser
+camera states, pixel differences and buffer sizes. Tests fail on browser
 errors, HTTP errors or missing visible changes. These timings include browser
 scheduling and software rendering. They do not predict phone performance.
+Run `npm run benchmark` for fixed-size per-frame measurements and clean
+captures. See the [benchmark method and research](docs/cathedral/README.md).
+Only automated tests pass software-adapter flags to Chromium.
 
 [Gallery CI](.github/workflows/gallery.yml) validates pull requests targeting
 `main` and retains browser evidence. Pushes to `main` rebuild and validate
