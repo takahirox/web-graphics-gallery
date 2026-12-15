@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Light Cathedral · Web Graphics Gallery</title>
+<link rel="icon" href="../mark.svg">
+<link rel="stylesheet" href="style.css">
+<canvas tabindex="0" aria-label="Interactive view of The Light Cathedral" aria-describedby="hint"></canvas>
+<header>
+  <a href="../" class="panel back"><svg viewBox="0 0 24 24"><path d="M21 12H3m8-8-8 8 8 8"/></svg>Gallery</a>
+  <h1>The Light Cathedral</h1>
+  <div class="panel tools" hidden>
+    <button id="reset" aria-label="Reset view" title="Reset view (R)">
+      <svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1.5 7"/></svg>
+    </button>
+    <button id="stats" aria-label="Diagnostics" title="Diagnostics" aria-expanded="false" aria-controls="diagnostics">
+      <svg viewBox="0 0 24 24"><path d="M3 13h4l4-10 4 18 3-8h3"/></svg>
+    </button>
+    <button id="photo" title="Take photo" aria-label="Take photo">
+      <svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>
+    </button>
+  </div>
+</header>
+<aside id="diagnostics" class="panel" hidden></aside>
+<div id="status" class="panel" role="status">Building the scene…</div>
+<div id="failure" class="panel" role="alert" hidden>
+  <strong>Interactive view unavailable</strong>
+  <p></p>
+  <a href="preview.jpg">View a static preview</a>
+</div>
+<footer hidden>
+  <p id="hint">Drag or use arrow keys to orbit · Scroll, pinch or press + / − to zoom</p>
+  <div class="panel settings">
+    <div><label for="sun">Sun direction</label> <output for="sun"></output>
+      <input id="sun" type="range" min="-60" max="60" value="15">
+    </div>
+    <div><label for="dispersion">Dispersion</label> <output for="dispersion"></output>
+      <input id="dispersion" type="range" min="0" max="200" value="100" step="5">
+    </div>
+    <label class="quality">Quality
+      <select id="quality">
+        <option value="auto">Auto</option>
+        <option value="high">High</option>
+        <option value="standard">Standard</option>
+        <option value="low">Low</option>
+      </select>
+    </label>
+  </div>
+</footer>
+<div class="panel capture" hidden>
+  <span role="status"></span>
+  <a download="light-cathedral.png" hidden>Save PNG</a>
+  <button id="cancel">Cancel</button>
+</div>
+<script type="module" src="main.js"></script>
+</html>

@@ -1,0 +1,61 @@
+* { box-sizing: border-box }
+body {
+  margin: auto;
+  width: min(90%, 1320px);
+  background: #f7f7f2;
+  color: #152321;
+  font: 16px/1.45 "Helvetica Neue", Arial, sans-serif;
+}
+header, .experiment, .launch { display: flex; align-items: center; justify-content: space-between }
+header { padding: 28px 0; border-bottom: 1px solid #ccd1c9 }
+a { color: inherit; text-decoration: none }
+a:focus-visible { outline: 3px solid #007879; outline-offset: 6px }
+header a { font-weight: 500; padding: 10px 0 }
+header a:hover { text-decoration: underline }
+header span { margin-left: .35em }
+h1, h2, p { margin: 0 }
+h1 { margin: .55em 0 .16em; font-size: clamp(2.7rem, 5.7vw, 5.2rem); line-height: 1.05; letter-spacing: -.065em; font-weight: 500 }
+main > p { color: #515f5b; font-size: clamp(1rem,1.5vw,1.25rem); letter-spacing: -.015em }
+section { margin: 36px 0 64px; display: grid; gap: 32px }
+.experiment {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  min-height: clamp(470px, 46vw, 700px);
+  align-items: end;
+  gap: 20px;
+  --pad: clamp(24px,3.3vw,50px);
+  padding: var(--pad);
+  color: white;
+  background: #173332;
+}
+.experiment::before, .experiment img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; z-index: -2;
+}
+.experiment::before {
+  content: ""; z-index: -1;
+  background: linear-gradient(0deg, #061818ed, #0618187d 20%, transparent 45%);
+}
+.meta {
+  position: absolute; top: var(--pad); left: var(--pad);
+  font: 12px/1.3 ui-monospace, monospace;
+  background: #0b201fcb; padding: 9px 14px; border-radius: 24px;
+  white-space: pre; text-transform: uppercase;
+}
+h2 { font: 400 clamp(2.3rem,4.5vw,4.4rem)/1 Georgia,serif; letter-spacing: -.045em; margin-bottom: .2em }
+.text p { font-size: 1.06rem; text-shadow: 0 1px 4px #122 }
+.launch { flex: none; background: #f7f7f2; color: #152321; border-radius: 40px; font-weight: 500; padding: 14px 22px; gap: 22px }
+.launch span { font-size: 24px; line-height: 1 }
+.experiment:is(:hover,:focus-visible) .launch { background: #d4ffed }
+@media (max-width: 760px) {
+  header { padding: 14px 0 }
+  header img { width: 36px }
+  section { margin-top: 24px }
+  .experiment { min-height: 560px; flex-direction: column; align-items: start; justify-content: end; padding: 20px }
+  .experiment img { height: 76% }
+  .experiment::before { background: linear-gradient(0deg,#061818 24%,transparent 54%) }
+  .text p { font-size: 1rem }
+  .launch { padding: 11px 18px; font-size: .95rem }
+}
