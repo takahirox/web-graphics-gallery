@@ -9,7 +9,7 @@ const types = {
   '.css': 'text/css',
   '.js': 'text/javascript',
   '.wasm': 'application/wasm',
-  '.frag': 'text/plain',
+  '.wgsl': 'text/plain',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',

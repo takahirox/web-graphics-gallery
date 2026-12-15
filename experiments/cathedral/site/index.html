@@ -26,10 +26,11 @@
 <div id="failure" class="panel" role="alert" hidden>
   <strong>Interactive view unavailable</strong>
   <p></p>
-  <a href="preview.jpg">View a static preview</a>
+  <a href="../">Return to gallery</a>
 </div>
+<div id="stick" hidden aria-hidden="true"><span></span></div>
 <footer hidden>
-  <p id="hint">Drag or use arrow keys to orbit · Scroll, pinch or press + / − to zoom</p>
+  <p id="hint"><span class="keys">WASD to walk · Drag or use arrow keys to look · R to reset</span><span class="touch">Left stick to walk · Drag to look</span></p>
   <div class="panel settings">
     <div><label for="sun">Sun direction</label> <output for="sun"></output>
       <input id="sun" type="range" min="-60" max="60" value="15">

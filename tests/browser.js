@@ -1,3 +1,4 @@
+import { launchOptions } from './browser-config.js';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -6,10 +7,10 @@ import { resolution } from '../experiments/cathedral/site/quality.js';
 
 const out = 'evidence/browser';
 await mkdir(out, { recursive: true });
-const browser = await chromium.launch({
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-});
-const { server, url } = process.env.GALLERY_URL ? { url: process.env.GALLERY_URL } : await preview();
+const browser = await chromium.launch(launchOptions);
+const { server, url } = process.env.GALLERY_URL
+  ? { url: process.env.GALLERY_URL }
+  : await preview();
 const errors = [];
 const results = { chromium: browser.version(), url, runs: [] };
 
@@ -38,7 +39,17 @@ async function pixels(page, screenshot) {
     source.src = 'data:image/jpeg;base64,' + encoded;
     await source.decode();
     const ctx = document.createElement('canvas').getContext('2d');
-    ctx.drawImage(source, 0, source.height * 0.25, source.width, source.height * 0.46, 0, 0, 96, 48);
+    ctx.drawImage(
+      source,
+      0,
+      source.height * 0.25,
+      source.width,
+      source.height * 0.46,
+      0,
+      0,
+      96,
+      48,
+    );
     return [...ctx.getImageData(0, 0, 96, 48).data].filter((_, i) => i % 4 !== 3);
   }, screenshot.toString('base64'));
 }
@@ -53,6 +64,13 @@ async function exercise(mobile) {
   const page = await open({ viewport, deviceScaleFactor, isMobile: mobile, hasTouch: mobile });
   const run = { name, viewport, deviceScaleFactor };
   results.runs.push(run);
+  if (mobile)
+    await page.addInitScript(() => {
+      const request = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = function () {
+        return request.call(this);
+      };
+    });
   await page.goto(url);
   const link = page.getByRole('link', { name: /The Light Cathedral/ });
   await link.waitFor();
@@ -73,11 +91,18 @@ async function exercise(mobile) {
   assert.ok(await page.getByRole('slider', { name: 'Sun direction' }).isVisible());
   assert.ok(await page.getByRole('slider', { name: 'Dispersion' }).isVisible());
   assert.ok(await fits());
-  run.gpu = await page.evaluate(() => {
-    const gl = document.querySelector('canvas').getContext('webgl2');
-    const info = gl.getExtension('WEBGL_debug_renderer_info');
-    return gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+  run.gpu = await page.evaluate(async () => {
+    const { info } = await navigator.gpu.requestAdapter();
+    return [info.vendor, info.architecture];
   });
+  const position = () =>
+    page.evaluate(() => {
+      const text = document.querySelector('#diagnostics').textContent;
+      return text
+        .slice(text.indexOf('Eye'))
+        .match(/-?[0-9.]+/g)
+        .map(Number);
+    });
   const stats = page.locator('#diagnostics');
   await page.locator('#stats').click();
   await page.evaluate(() => {
@@ -90,12 +115,23 @@ async function exercise(mobile) {
   async function settled(n = 4) {
     await page.waitForFunction((n) => {
       const text = document.querySelector('#diagnostics').textContent;
-      return text.includes('FPS') && Number(text.match(/History (\d+)/)?.[1]) >= n;
+      return text.includes('idle') && Number(text.match(/History (\d+)/)?.[1]) >= n;
     }, n);
   }
   await settled();
   run.auto = await stats.innerText();
-  assert.match(run.auto, /WebGL 2\nWASM · 251 BVH nodes/);
+  run.start = await position();
+  assert.deepEqual(run.start, [0, 1.85, 10.5, 0, 0.11]);
+  const mutations = await page.evaluate(async () => {
+    let changes = 0;
+    const watcher = new MutationObserver(() => changes++);
+    watcher.observe(document.querySelector('#diagnostics'), { childList: true });
+    await new Promise((r) => setTimeout(r, 250));
+    watcher.disconnect();
+    return changes;
+  });
+  assert.equal(mutations, 0);
+  assert.match(run.auto, /WebGPU\nWASM · \d+ triangles/);
   await shot(page, name + '-auto');
   for (const mode of ['low', 'standard', 'high']) {
     await page.selectOption('#quality', mode);
@@ -107,8 +143,9 @@ async function exercise(mobile) {
     await settled(7);
     run[mode] = await stats.innerText();
     assert.ok(run[mode].includes(size.join(' × ')));
-    assert.match(run[mode], /\d+\.\d FPS · \d+\.\d ms/);
+    assert.match(run[mode], /Converged · idle/);
   }
+  assert.match(run.high, /Probe updates 1\n/);
   await shot(page, name + '-high');
   await page.locator('#stats').click();
   const initial = await pixels(page, await shot(page, name + '-initial'));
@@ -132,47 +169,126 @@ async function exercise(mobile) {
     return current;
   }
   if (mobile) {
+    assert.match(run.high, /GPU timing unavailable/);
     const cdp = await page.context().newCDPSession(page);
-    const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const touch = (type, touchPoints) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
     await change(
       async () => {
-        await touch('touchStart', [{ x: 270, y: 390 }]);
-        await touch('touchMove', [{ x: 140, y: 440 }]);
-        await touch('touchEnd', []);
+        const box = await page.locator('#stick').boundingBox();
+        const stick = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
+        await touch('touchStart', [stick, { x: 270, y: 390, id: 2 }]);
+        await touch('touchMove', [
+          { ...stick, y: stick.y - 40 },
+          { x: 140, y: 440, id: 2 },
+        ]);
+        await page.waitForFunction(
+          () => !document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
+        );
+        await touch('touchCancel', []);
       },
       'touch',
       initial,
     );
+    run.touch = await position();
+    assert.ok(run.touch[2] < 10.5 && run.touch[3] < -0.5 && run.touch[4] < 0);
+    assert.equal(await page.evaluate(() => scrollY), 0);
     await page.locator('#reset').tap();
+    await page.waitForFunction(() =>
+      document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
+    );
+    await settled();
+    assert.deepEqual(await position(), run.start);
     await page.locator('#sun').tap({ position: { x: 18, y: 16 } });
     assert.notEqual(await page.inputValue('#sun'), '15');
   } else {
     const moved = await change(
       async () => {
-        await page.locator('canvas').press('ArrowLeft');
-        await page.keyboard.press('+');
+        await page.keyboard.down('w');
+        await page.waitForFunction(() =>
+          document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
+        );
+        await page.keyboard.up('w');
+        run.edge = await position();
+        assert.ok(run.edge[2] >= 6.8 && run.edge[3] === 0);
+        await page.keyboard.down('s');
+        await page.waitForFunction(() =>
+          document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 9.'),
+        );
+        await page.keyboard.up('s');
+        await page.keyboard.down('d');
+        await page.waitForFunction(() =>
+          document.querySelector('#diagnostics').textContent.includes('Eye 7.'),
+        );
+        await page.keyboard.up('d');
+        run.aisle = await position();
+        await page.mouse.move(100, 410);
+        await page.mouse.down();
+        await page.mouse.move(885, 325);
+        await page.mouse.up();
       },
       'camera',
       initial,
     );
+    run.turned = await position();
+    assert.deepEqual(run.turned.slice(0, 3), run.aisle.slice(0, 3));
+    assert.ok(run.turned[3] > 3 && run.turned[4] > 0.3);
+    await page.mouse.move(885, 325);
+    await page.mouse.down();
+    await page.mouse.move(100, 530);
+    await page.mouse.up();
+    await page.waitForFunction(() =>
+      document.querySelector('#diagnostics').textContent.includes('Pitch -'),
+    );
+    await settled();
+    assert.ok((await position())[4] < 0);
     await change(() => page.locator('#reset').click(), 'reset', moved);
+    assert.deepEqual(await position(), run.start);
+    assert.match(await stats.innerText(), /Probe updates 1\n/);
     const sunset = await change(() => page.locator('#sun').press('Home'), 'sun', initial);
     await change(() => page.locator('#dispersion').press('End'), 'dispersion', sunset);
+    assert.match(await stats.innerText(), /Probe updates 3\n/);
+    const photoStart = Date.now();
     await page.locator('#photo').click();
     await page.getByText(/Rendering \d+ \/ 16/).waitFor();
     const pending = page.waitForEvent('download');
     await page.getByText('Save PNG').click();
     const file = await pending;
+    run.photoMs = Date.now() - photoStart;
     const data = await readFile(await file.path());
     assert.equal(data.toString('hex', 0, 8), '89504e470d0a1a0a');
     run.png = [data.readUInt32BE(16), data.readUInt32BE(20)];
     assert.deepEqual(run.png, [1590, 1080]);
+    const content = await page.evaluate(async () => {
+      const img = new Image();
+      img.src = document.querySelector('[download]').href;
+      await img.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img, 0, 0, 64, 64);
+      const pixels = ctx.getImageData(0, 0, 64, 64).data.filter((_, i) => i % 4 !== 3);
+      return Math.max(...pixels) - Math.min(...pixels);
+    });
+    assert.ok(content > 120);
     await page.locator('#cancel').click();
   }
-  assert.equal(
-    await page.evaluate(() => document.querySelector('canvas').getContext('webgl2').getError()),
-    0,
-  );
+  if (!mobile) {
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.setViewportSize({ width: 640, height: 410 });
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    assert.notEqual(await page.locator('canvas').evaluate((c) => c.width), 640);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForFunction(() => document.querySelector('canvas').width === 640);
+    await settled();
+    assert.ok(await fits());
+  }
   const back = page.getByRole('link', { name: 'Gallery' });
   if (mobile) await back.tap();
   else await back.press('Enter');
@@ -185,19 +301,46 @@ async function exercise(mobile) {
 try {
   await exercise(false);
   await exercise(true);
-  for (const failure of ['WebGL 2', 'WebAssembly']) {
+  for (const failure of ['unsupported', 'device', 'loss', 'WebAssembly']) {
     const page = await open();
-    if (failure === 'WebGL 2')
-      await page.addInitScript(() => {
-        HTMLCanvasElement.prototype.getContext = () => null;
-      });
-    else await page.route('**/scene.wasm', (route) => route.fulfill({ status: 200, body: 'invalid' }));
+    if (failure === 'WebAssembly')
+      await page.route('**/scene.wasm', (r) => r.fulfill({ status: 200, body: 'invalid' }));
+    else
+      await page.addInitScript((failure) => {
+        if (failure === 'unsupported')
+          Object.defineProperty(navigator, 'gpu', { value: undefined });
+        else if (failure === 'device')
+          GPUAdapter.prototype.requestDevice = () => Promise.reject(Error('test'));
+        else {
+          const request = GPUAdapter.prototype.requestDevice;
+          GPUAdapter.prototype.requestDevice = async function (...args) {
+            const device = await request.apply(this, args);
+            window.lose = () => device.destroy();
+            return device;
+          };
+        }
+      }, failure);
     await page.goto(url + 'cathedral/');
+    if (failure === 'loss') {
+      await page.locator('#stats').waitFor();
+      await page.evaluate(() => window.lose());
+    }
     const alert = page.getByRole('alert');
     await alert.waitFor();
-    assert.ok((await alert.innerText()).includes(failure));
-    assert.ok(await alert.getByText('View a static preview').isVisible());
-    await shot(page, 'failed-' + failure.replace(' ', ''));
+    assert.match(
+      await alert.innerText(),
+      {
+        unsupported: /WebGPU is unavailable/,
+        device: /start the WebGPU device/,
+        loss: /device lost/,
+        WebAssembly: /WebAssembly/,
+      }[failure],
+    );
+    assert.ok(await page.locator('canvas').isHidden());
+    assert.ok(await page.locator('.tools').isHidden());
+    await shot(page, 'failed-' + failure);
+    await alert.getByRole('link').click();
+    await page.waitForURL(url);
     await page.close();
   }
   assert.deepEqual(errors, []);
