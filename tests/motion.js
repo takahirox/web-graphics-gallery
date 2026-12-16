@@ -28,15 +28,19 @@ try {
   });
   console.log(browser.version(), device);
   assert.ok(device[2] > 25000);
-  for (const [name, crop] of Object.entries({
-    brass: [300, 45, 84, 210],
-    flutes: [140, 66, 88, 196],
-    aisle: [155, 10, 135, 240],
-    floor: [50, 90, 380, 155],
-    optics: [115, 20, 250, 235],
-  })) {
+  const brass = [300, 45, 84, 210];
+  const flutes = [140, 66, 88, 196];
+  for (const [name, crop, framesPerPose = 1] of [
+    ['brass', brass],
+    ['flutes', flutes],
+    ['aisle', [155, 10, 135, 240]],
+    ['floor', [50, 90, 380, 155]],
+    ['optics', [115, 20, 250, 235]],
+    ['brass-intermittent', brass, 2],
+    ['flutes-intermittent', flutes, 2],
+  ]) {
     const result = await page.evaluate(
-      ([name, crop]) => {
+      ([name, crop, framesPerPose]) => {
         const size = [480, 270];
         const [x, y, width, height] = crop;
         const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -57,7 +61,7 @@ try {
         function pose(i) {
           const t = i - 6;
           let eye = [4.5, 1.85, 4],
-            yaw = 0.43 + t * 0.002,
+            yaw = 0.43 + t * 0.002 * framesPerPose,
             pitch = 0.4;
           if (name === 'aisle') {
             eye = [7.1 + 0.05 * t, 1.85, 9 - 0.04 * t];
@@ -82,22 +86,29 @@ try {
         const builds = scene.builds;
         const moving = [],
           history = [];
+        // One mouse pixel every other draw has the same mean speed as the continuous turn.
+        const columns = framesPerPose === 2 ? [10, 11, 22, 23] : [2, 5, 8, 11];
         for (let i = -4; i < 12; i++) {
-          const n = scene.draw(size, pose(i), true);
-          history.push([n, scene.motionFrames || 0]);
-          if (i >= 0) moving.push(capture([2, 5, 8, 11].indexOf(i)));
+          for (let frame = 0; frame < framesPerPose; frame++) {
+            const n = scene.draw(size, pose(i), frame === 0);
+            history.push([n, scene.motionFrames || 0]);
+            if (i >= 0) moving.push(capture(columns.indexOf(moving.length)));
+          }
         }
         settle(pose(11), false);
         const stopped = capture(4);
         const image = strip.canvas.toDataURL('image/png');
         const still = ctx.canvas.toDataURL('image/jpeg', 0.97);
         const stats = [];
-        let last;
+        let last, ref;
         for (let i = 0; i < moving.length; i++) {
-          scene.resetHistory?.();
-          settle(pose(i), true);
-          const ref = capture(-1);
-          if (i === 11 && !ref.every((v, j) => stopped[j] === v)) throw Error('Stale stop');
+          if (i % framesPerPose === 0) {
+            scene.resetHistory?.();
+            settle(pose(i / framesPerPose), true);
+            ref = capture(-1);
+          }
+          if (i === moving.length - 1 && !ref.every((v, j) => stopped[j] === v))
+            throw Error('Stale stop');
           let error = 0,
             white = 0,
             delta = 0,
@@ -127,27 +138,42 @@ try {
         const summary = {};
         for (const key of Object.keys(stats[0])) {
           const total = stats.reduce((s, frame) => s + frame[key], 0);
-          summary[key] = total / (key === 'white' ? 1 : key === 'delta' ? 11 : 12);
+          const count = key === 'delta' ? stats.length - 1 : stats.length;
+          summary[key] = key === 'white' ? total : total / count;
+        }
+        // Within a pair the reference cancels, leaving the actual change in brightness.
+        if (framesPerPose === 2) {
+          const repeats = stats.filter((_, i) => i % 2);
+          summary.samePose = repeats.reduce((s, f) => s + f.delta, 0) / repeats.length;
         }
         return { summary, stats, history, image, still };
       },
-      [name, crop],
+      [name, crop, framesPerPose],
     );
     assert.deepEqual(errors, []);
     const { image, still, ...data } = result;
-    assert.ok(
-      data.history.every(
-        ([n, count], i) => n === 1 && count === (process.env.BASELINE ? 0 : i + 1),
-      ),
-    );
-    if (!process.env.BASELINE && (name === 'brass' || name === 'flutes')) {
-      // SwiftShader baseline at 86916be. Require 30% less fluctuation and
-      // fewer bright excursions without losing settled edge contrast.
-      const [delta, white, edges] = name === 'brass' ? [10.72, 62, 19.77] : [16.69, 159, 19.25];
-      assert.ok(data.summary.delta < delta * 0.7 && data.summary.white < white * 0.7);
-      assert.ok(data.summary.edges > edges * 0.9);
-    }
     console.log(name, result.summary);
+    data.history.forEach((frame, i) => {
+      const expected = process.env.BASELINE
+        ? [1 + (i % framesPerPose), 0]
+        : [1, Math.floor(i / framesPerPose) + 1];
+      assert.deepEqual(frame, expected, `${name} history at draw ${i}`);
+    });
+    // SwiftShader at 7818f32. Apply the same 30% target to both cadences.
+    const baseline = {
+      brass: { delta: 10.72, white: 62, edges: 19.77 },
+      flutes: { delta: 16.69, white: 159, edges: 19.25 },
+      'brass-intermittent': { delta: 6.38, white: 58, edges: 19.74, samePose: 3.89 },
+      'flutes-intermittent': { delta: 10.12, white: 169, edges: 19.08, samePose: 6.46 },
+    }[name];
+    if (!process.env.BASELINE && baseline) {
+      const { delta, white, edges, samePose } = data.summary;
+      assert.ok(delta < baseline.delta * 0.7, name + ' fluctuation');
+      assert.ok(white < baseline.white * 0.7, name + ' bright outliers');
+      assert.ok(edges > baseline.edges * 0.9, name + ' settled contrast');
+      if (framesPerPose === 2)
+        assert.ok(samePose < baseline.samePose * 0.7, name + ' change at identical pose');
+    }
     await writeFile(out + '/' + name + '.png', Buffer.from(image.split(',')[1], 'base64'));
     await writeFile(out + '/' + name + '.jpg', Buffer.from(still.split(',')[1], 'base64'));
     await writeFile(out + '/' + name + '.json', JSON.stringify(data, null, 2));

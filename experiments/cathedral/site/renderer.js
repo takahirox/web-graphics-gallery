@@ -301,12 +301,14 @@ export async function renderer(canvas, fail, fixture = false) {
     cachedLimit,
     builds = 0;
   // Image validity is independent of both the GI cache and stationary sample count.
+  const pauseFrames = 2;
   let lastCamera,
     motionFrames = 0,
+    stillFrames = 0,
     target = 0;
   function resetHistory() {
     lastCamera = undefined;
-    motionFrames = samples = 0;
+    stillFrames = motionFrames = samples = 0;
   }
   let color, mirrored, mirrorDepth, poolGroup, filmGroups;
   const targets = [];
@@ -372,10 +374,18 @@ export async function renderer(canvas, fail, fixture = false) {
     const distance = old ? Math.hypot(...view.eye.map((x, i) => x - old.eye[i])) : 0;
     const turn = old ? Math.hypot(view.yaw - old.yaw, view.pitch - old.pitch) : 0;
     const moving = distance > 0 || turn > 0;
-    const reuse = moving && distance <= 0.5 && turn <= 0.22;
-    // Start a fresh, deterministic exposure as soon as motion stops.
+    // The first draw leaving reprojection starts a fresh stationary exposure.
     samples = changed || moving || motionFrames ? 1 : samples + 1;
-    motionFrames = reuse ? motionFrames + 1 : 0;
+    // Pointer updates can skip draws. Hold the Halton phase during short pauses
+    // so the next camera step still visits the next point in the sequence.
+    if (moving) {
+      stillFrames = 0;
+      motionFrames = distance <= 0.5 && turn <= 0.22 ? motionFrames + 1 : 0;
+    } else if (motionFrames) {
+      stillFrames++;
+      if (stillFrames > pauseFrames) motionFrames = 0;
+    }
+    const reuse = motionFrames > 0;
     target = 1 - target;
     const { output, bind, depth: z } = filmGroups[target];
     if (reuse) queue.writeBuffer(prior.buffer, 0, old.uniform);
@@ -394,7 +404,8 @@ export async function renderer(canvas, fail, fixture = false) {
     ];
     const focal = 2 * Math.min(height, width * 1.12);
     const phase = reuse ? ((motionFrames - 1) % 16) + 1 : samples;
-    const amplitude = reuse ? 1.4 : 2;
+    // Ease the raster sample back to pixel center while filtering stays active.
+    const amplitude = reuse ? 1.4 * (1 - stillFrames / pauseFrames) : 2;
     const jitter =
       !reuse && samples === 1
         ? [0, 0]
