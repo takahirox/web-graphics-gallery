@@ -57,6 +57,7 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
   window.addEventListener('blur', release);
   document.addEventListener('visibilitychange', release);
   window.addEventListener('keydown', (e) => {
+    if (!e.repeat) canvas.classList.remove('pointer-navigation');
     if (!enabled() || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input,select'))
       return;
     const key = e.key.toLowerCase();
@@ -70,6 +71,8 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   canvas.onpointerdown = (e) => {
     if (!enabled() || drag || e.button !== 0) return;
+    // A focused canvas can keep matching :focus-visible throughout a drag.
+    canvas.classList.add('pointer-navigation');
     canvas.setPointerCapture(e.pointerId);
     canvas.focus({ preventScroll: true });
     drag = e;
@@ -88,6 +91,7 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
       };
   stick.onpointerdown = (e) => {
     if (!enabled() || finger !== undefined) return;
+    canvas.classList.add('pointer-navigation');
     stick.setPointerCapture(e.pointerId);
     finger = e.pointerId;
     stick.onpointermove(e);
