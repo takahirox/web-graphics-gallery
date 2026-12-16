@@ -1,3 +1,5 @@
+import { graphName } from './graph.js';
+import { lighting } from './lighting.js';
 import { mineral } from './mineral.js';
 async function resource(name) {
   const response = await fetch(name);
@@ -5,19 +7,39 @@ async function resource(name) {
   return response;
 }
 
-async function geometry() {
+async function geometry(fixture) {
+  let visibility = false;
   try {
+    const name = fixture ? 'box' : 'build';
     const bytes = await (await resource('scene.wasm')).arrayBuffer();
     const { instance } = await WebAssembly.instantiate(bytes);
     const w = instance.exports;
     w._initialize();
-    const count = w.build();
+    const count = w[name]();
     const opaque = w.opaque(),
       room = w.room(),
       glass = w.glass();
-    if (!(0 < opaque && opaque < room && room < glass && glass + 6 === count))
+    const countCells = w.cell_count();
+    visibility = true;
+    const links = new Uint32Array(await (await resource(graphName(w, count))).arrayBuffer());
+    if (
+      links[0] !== w.cell_count() + 1 ||
+      links[w.cell_count()] !== links.length ||
+      !(fixture
+        ? count === room && count === opaque
+        : 0 < opaque && opaque < room && room < glass && glass + 6 === count)
+    )
       throw Error('Invalid scene ranges');
+    for (let i = 0; i < countCells; i++) {
+      const pairs = links[i + 1] - links[i];
+      if (pairs < 0 || pairs > 32) throw Error('Invalid visibility row');
+    }
     return {
+      wasm: w,
+      fixture,
+      links,
+      cells: new Uint8Array(w.memory.buffer, w.surfels(), w.cell_count() * 48),
+      charts: new Uint32Array(w.memory.buffer, w.layout(), (room / 6 + (fixture ? 0 : 1)) * 4),
       count,
       opaque,
       room,
@@ -26,6 +48,8 @@ async function geometry() {
       planes: new Float32Array(w.memory.buffer, w.planes(), 96),
     };
   } catch (cause) {
+    if (visibility)
+      throw Error('Could not load the lighting data. Reload to try again.', { cause });
     throw Error(
       'The WebAssembly scene could not be built. Check your connection and WebAssembly support.',
       { cause },
@@ -47,13 +71,13 @@ function halton(i, base) {
 // One outstanding asynchronous read at most. Frames never wait on profiling.
 function profiler(device) {
   if (!device.features.has('timestamp-query')) return;
-  const querySet = device.createQuerySet({ type: 'timestamp', count: 6 });
+  const querySet = device.createQuerySet({ type: 'timestamp', count: 8 });
   const resolve = device.createBuffer({
-    size: 48,
+    size: 64,
     usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
   });
   const read = device.createBuffer({
-    size: 48,
+    size: 64,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   let busy = false;
@@ -63,10 +87,10 @@ function profiler(device) {
     },
     resolve(encoder) {
       if (busy) return;
-      encoder.resolveQuerySet(querySet, 0, 6, resolve, 0);
-      encoder.copyBufferToBuffer(resolve, 0, read, 0, 48);
+      encoder.resolveQuerySet(querySet, 0, 8, resolve, 0);
+      encoder.copyBufferToBuffer(resolve, 0, read, 0, 64);
     },
-    collect() {
+    collect(updating) {
       if (busy) return;
       busy = true;
       this.pending = read
@@ -74,6 +98,7 @@ function profiler(device) {
         .then(() => {
           const data = new BigUint64Array(read.getMappedRange());
           this.ms = [0, 2, 4].map((i) => Number(data[i + 1] - data[i]) / 1e6);
+          if (updating) this.giMs = Number(data[7] - data[6]) / 1e6;
           read.unmap();
         })
         .catch(() => {
@@ -120,7 +145,7 @@ const cube = [
   ],
 ];
 
-export async function renderer(canvas, fail) {
+export async function renderer(canvas, fail, fixture = false) {
   const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
   if (!adapter)
     throw Error(
@@ -142,7 +167,12 @@ export async function renderer(canvas, fail) {
     throw Error('The WebGPU device does not support the required render targets.');
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
-  const [mesh, code] = await Promise.all([geometry(), resource('hall.wgsl').then((r) => r.text())]);
+  const [mesh, hall, transport] = await Promise.all([
+    geometry(fixture),
+    resource('hall.wgsl').then((r) => r.text()),
+    resource('transport.wgsl').then((r) => r.text()),
+  ]);
+  const code = hall + '\n' + transport;
   const module = device.createShaderModule({ code });
   const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error');
   if (errors.length) throw Error(errors.map((m) => m.lineNum + ' ' + m.message).join('\n'));
@@ -187,7 +217,11 @@ export async function renderer(canvas, fail) {
   }
   const vertices = buffer(mesh.vertices.byteLength, GPUBufferUsage.VERTEX, mesh.vertices);
   const planes = { buffer: buffer(384, GPUBufferUsage.UNIFORM, mesh.planes) };
-  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  const sampler = device.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    mipmapFilter: 'nearest',
+  });
   const compare = device.createSampler({
     magFilter: 'linear',
     minFilter: 'linear',
@@ -209,10 +243,19 @@ export async function renderer(canvas, fail) {
     addressModeV: 'repeat',
   });
   const shadow = texture([1536, 1536], depth).createView();
-  const probe = texture([256, 256, 6]);
+  const probe = device.createTexture({
+    size: [256, 256, 6],
+    format: hdr,
+    mipLevelCount: 7,
+    usage:
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.STORAGE_BINDING,
+  });
+  const empty = texture([1, 1, 6]).createView({ dimension: 'cube' });
   const environment = probe.createView({ dimension: 'cube' });
   const faces = cube.map((_, baseArrayLayer) =>
-    probe.createView({ dimension: '2d', baseArrayLayer, arrayLayerCount: 1 }),
+    probe.createView({ dimension: '2d', mipLevelCount: 1, baseArrayLayer, arrayLayerCount: 1 }),
   );
   const faceDepth = texture([256, 256], depth).createView();
   function group(pipe, bindings) {
@@ -224,23 +267,36 @@ export async function renderer(canvas, fail) {
       })),
     });
   }
-  function camera() {
-    const uniform = { buffer: buffer(96) };
+  const primary = { buffer: buffer(112) };
+  const gi = await lighting(device, module, mesh, primary, shadow, compare, probe, group, buffer);
+  const surfaces = { 12: gi.charts, 13: gi.atlas, 14: gi.floor };
+  function camera(uniform = { buffer: buffer(112) }, capture = false) {
     return {
       uniform,
-      room: group(stone, { 0: uniform, 1: shadow, 2: compare, 10: rock, 11: repeat }),
-      gem: group(glass, { 0: uniform, 3: sampler, 4: environment, 5: planes }),
+      room: group(stone, {
+        0: uniform,
+        1: shadow,
+        2: compare,
+        3: sampler,
+        4: capture ? empty : environment,
+        10: rock,
+        11: repeat,
+        ...surfaces,
+      }),
+      gem: group(glass, { 0: uniform, 3: sampler, 4: environment, 5: planes, 12: gi.charts }),
     };
   }
-  const main = camera(),
+  const main = camera(primary),
     reflection = camera(),
-    probes = cube.map(camera);
+    probes = cube.map(() => camera(undefined, true));
   const lightGroup = group(light, { 0: main.uniform });
   let width,
     height,
     samples = 0,
     cachedSun,
     cachedDispersion,
+    cachedMode,
+    cachedLimit,
     builds = 0;
   let color, z, mirrored, mirrorDepth, poolGroup, filmGroups;
   const targets = [];
@@ -260,7 +316,14 @@ export async function renderer(canvas, fail) {
     z = allocate(size, depth);
     mirrored = allocate(half);
     mirrorDepth = allocate(half, depth);
-    poolGroup = group(water, { 0: main.uniform, 3: sampler, 6: mirrored });
+    poolGroup = group(water, {
+      0: main.uniform,
+      1: shadow,
+      2: compare,
+      3: sampler,
+      6: mirrored,
+      ...surfaces,
+    });
     const history = [allocate(size), allocate(size)];
     filmGroups = history.map((output, i) => ({
       output,
@@ -276,10 +339,22 @@ export async function renderer(canvas, fail) {
     samples = 0;
   }
   function draw(size, view, changed, profile = false) {
-    const timing = profile ? timer : undefined;
     if (size[0] !== width || size[1] !== height) resize(size);
-    const update = cachedSun !== view.sun || cachedDispersion !== view.dispersion;
-    samples = changed || update ? 1 : samples + 1;
+    const mode = view.gi || 0;
+    const limit = mode === 1 ? 1 : Math.max(1, Math.min(8, view.bounces || 4));
+    const update =
+      cachedSun !== view.sun ||
+      cachedDispersion !== view.dispersion ||
+      cachedMode !== mode ||
+      (cachedLimit !== limit && gi.bounces > limit);
+    const advancing = update || gi.bounces < limit;
+    const timing = profile || advancing ? timer : undefined;
+    const capture =
+      update ||
+      (advancing && gi.bounces + 1 === limit) ||
+      (cachedLimit !== limit && gi.bounces === limit);
+    cachedLimit = limit;
+    samples = changed || advancing || capture ? 1 : samples + 1;
     const angle = (view.sun * Math.PI) / 180;
     const sun = [-0.84 * Math.cos(angle), 0.542586, 0.84 * Math.sin(angle)];
     const yaw = view.yaw,
@@ -316,6 +391,10 @@ export async function renderer(canvas, fail) {
           ...(fixed ? [0, 0] : jitter),
           width,
           height,
+          mode,
+          Number(fixture),
+          Number(fixed),
+          mesh.glass,
         ]),
       );
     }
@@ -326,7 +405,7 @@ export async function renderer(canvas, fail) {
     const attachment = (view) => ({
       view,
       loadOp: 'clear',
-      clearValue: [0.12, 0.21, 0.26, 1],
+      clearValue: mode === 2 || fixture ? [0, 0, 0, 1] : [0.12, 0.21, 0.26, 1],
       storeOp: 'store',
     });
     function begin(output, depthView, index) {
@@ -351,11 +430,16 @@ export async function renderer(canvas, fail) {
     if (cachedSun !== view.sun) {
       const pass = begin(null, shadow);
       batch(pass, light, lightGroup, 0, mesh.opaque);
+      if (!fixture) pass.draw(mesh.glass - mesh.room, 1, mesh.room);
       pass.end();
     }
-    if (update) {
+    if (advancing) gi.advance(encoder, update, sun, view.dispersion, timing?.writes(6));
+    if (capture) {
+      cachedMode = mode;
       cachedSun = view.sun;
       cachedDispersion = view.dispersion;
+    }
+    if (capture && !fixture) {
       builds++;
       probes.forEach((cam, i) => {
         write(cam, center, cube[i], true);
@@ -364,15 +448,50 @@ export async function renderer(canvas, fail) {
         pass.draw(6, 1, mesh.glass);
         pass.end();
       });
+      gi.filter(encoder);
+    }
+    // Project the pool's four corners. If it crosses the near plane,
+    // keep the conservative full mirror. Allow for ripples and jitter.
+    function mirrorBounds() {
+      const w = Math.ceil(width / 2),
+        h = Math.ceil(height / 2);
+      let left = w,
+        top = h,
+        right = 0,
+        bottom = 0;
+      for (const x of [-3.5, 3.5])
+        for (const z of [-6.5, 6.5]) {
+          const project = ([a, b, c]) =>
+            a * (x - view.eye[0]) - b * view.eye[1] + c * (z - view.eye[2]);
+          const d = project(basis[0]);
+          if (d <= 0.04) return [0, 0, w, h];
+          const u = w * 0.5 * (1 + (project(basis[1]) * focal) / (width * d));
+          const v = h * 0.5 * (1 - (project(basis[2]) * focal) / (height * d));
+          left = Math.min(left, Math.floor(u - w * 0.006 - 2));
+          right = Math.max(right, Math.ceil(u + w * 0.006 + 2));
+          top = Math.min(top, Math.floor(v - h * 0.017 - 2));
+          bottom = Math.max(bottom, Math.ceil(v + h * 0.017 + 2));
+        }
+      left = Math.max(0, left);
+      top = Math.max(0, top);
+      return [left, top, Math.min(w, right) - left, Math.min(h, bottom) - top];
     }
     function hall(cam, output, depthView, index) {
       const pass = begin(output, depthView, index);
+      if (cam === reflection) {
+        const bounds = mirrorBounds();
+        if (bounds[2] <= 0 || bounds[3] <= 0) {
+          pass.end();
+          return;
+        }
+        pass.setScissorRect(...bounds);
+      }
       batch(pass, stone, cam.room, 0, mesh.room);
-      batch(pass, glass, cam.gem, mesh.room, mesh.glass);
-      if (cam === main) batch(pass, water, poolGroup, mesh.glass, mesh.count);
+      if (!fixture) batch(pass, glass, cam.gem, mesh.room, mesh.glass);
+      if (!fixture && cam === main) batch(pass, water, poolGroup, mesh.glass, mesh.count);
       pass.end();
     }
-    hall(reflection, mirrored, mirrorDepth, 0);
+    if (!fixture) hall(reflection, mirrored, mirrorDepth, 0);
     hall(main, color, z, 2);
     const { output, bind } = filmGroups[samples % 2];
     const pass = encoder.beginRenderPass({
@@ -383,11 +502,28 @@ export async function renderer(canvas, fail) {
     pass.end();
     timing?.resolve(encoder);
     queue.submit([encoder.finish()]);
-    timing?.collect();
+    timing?.collect(advancing);
     return samples;
   }
   return {
     draw,
+    gi,
+    async readLighting() {
+      const data = device.createBuffer({
+        size: gi.field.size,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(gi.field, 0, data, 0, data.size);
+      queue.submit([encoder.finish()]);
+      await data.mapAsync(GPUMapMode.READ);
+      const values = new Float32Array(data.getMappedRange()).slice();
+      data.destroy();
+      return {
+        values,
+        cells: new Float32Array(mesh.cells.buffer, mesh.cells.byteOffset, mesh.cells.length / 4),
+      };
+    },
     timer,
     queue,
     adapter: adapter.info,
