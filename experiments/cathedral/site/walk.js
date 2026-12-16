@@ -30,7 +30,7 @@ export function walk(view, side, forward, seconds) {
   return view.eye[0] !== x || view.eye[2] !== z;
 }
 
-export function navigation(canvas, stick, view, invalidate, enabled, restart) {
+export function navigation(canvas, stick, view, wake, invalidate, enabled, restart) {
   const keys = new Set();
   let drag,
     finger,
@@ -48,8 +48,10 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
     restart();
   }
   function turn(yaw, pitch) {
+    const nextPitch = clamp(view.pitch + pitch, -1.5, 1.5);
+    if (!yaw && nextPitch === view.pitch) return;
     view.yaw += yaw;
-    view.pitch = clamp(view.pitch + pitch, -1.5, 1.5);
+    view.pitch = nextPitch;
     invalidate();
   }
   reset(view);
@@ -66,7 +68,7 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
       return;
     e.preventDefault();
     keys.add(key);
-    invalidate();
+    wake();
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   canvas.onpointerdown = (e) => {
@@ -105,7 +107,7 @@ export function navigation(canvas, stick, view, invalidate, enabled, restart) {
     x = dx / divisor;
     y = -dy / divisor;
     stick.firstElementChild.style.transform = `translate(${x * 30}px,${-y * 30}px)`;
-    invalidate();
+    wake();
   };
   stick.onpointerup =
     stick.onpointercancel =

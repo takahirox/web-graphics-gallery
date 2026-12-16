@@ -153,6 +153,49 @@ async function checkFocus(page, name, touch) {
   await canvasFocus(page, false);
 }
 
+async function checkIdleWake(page, touch) {
+  await page.evaluate((event) => {
+    const panel = document.querySelector('#diagnostics');
+    const canvas = document.querySelector('canvas');
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    ctx.canvas.width = canvas.width;
+    ctx.canvas.height = canvas.height;
+    function read() {
+      ctx.drawImage(canvas, 0, 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const settled = read();
+    // Run after the app's callback even when it leaves the canvas untouched.
+    window.wakeFrames = [];
+    window.addEventListener(event, () => {
+      function capture() {
+        const pixels = read();
+        window.wakeFrames.push({
+          same: pixels.every((v, i) => v === settled[i]),
+          stats: panel.textContent,
+        });
+        if (window.wakeFrames.length < 2) requestAnimationFrame(capture);
+      }
+      requestAnimationFrame(capture);
+    }, { once: true });
+  }, touch ? 'pointerdown' : 'keydown');
+  if (touch) {
+    const box = await page.locator('#stick').boundingBox();
+    await touch('touchStart', [{ x: box.x + box.width / 2, y: box.y + box.height / 2 - 40, id: 1 }]);
+  } else await page.keyboard.down('w');
+  await page.waitForFunction(() => window.wakeFrames.length === 2);
+  if (touch) await touch('touchEnd', []);
+  else await page.keyboard.up('w');
+  const [wake, move] = await page.evaluate(() => window.wakeFrames);
+  assert.match(wake.stats, /Eye 0\.00 1\.85 10\.50/);
+  assert.match(wake.stats, /History 16 ·/);
+  assert.ok(wake.same, 'idle wake changed the settled image');
+  assert.doesNotMatch(move.stats, /Eye 0\.00 1\.85 10\.50/);
+  assert.match(move.stats, /Reprojection · frame 1\n/);
+  assert.ok(!move.same, 'first step did not update the image');
+  return { wake, move };
+}
+
 async function exercise(mobile) {
   const name = mobile ? 'mobile' : 'desktop';
   const viewport = mobile ? { width: 390, height: 844 } : { width: 1060, height: 720 };
@@ -330,6 +373,12 @@ async function exercise(mobile) {
   assert.match(run.high, /GI 4 bounces · 64 rays/);
   const builds = (text) => Number(text.match(/Probe updates (\d+)/)[1]);
   assert.equal(builds(run.high), mobile ? 3 : 5);
+  if (!process.env.BASELINE) {
+    run.navigation = await checkIdleWake(page, touch);
+    await page.locator('#reset').click();
+    await settled(16);
+    assert.deepEqual(await position(), run.start);
+  }
   await shot(page, name + '-high');
   await page.locator('#stats').click();
   const initial = await pixels(page, await shot(page, name + '-initial'));
