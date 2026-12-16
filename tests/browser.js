@@ -281,6 +281,29 @@ async function exercise(mobile) {
       return text.includes('idle') && Number(text.match(/History (\d+)/)?.[1]) >= n;
     }, n);
   }
+  async function poolEdge() {
+    await page.waitForFunction(() =>
+      document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
+    );
+    await settled(16);
+    const edge = await position();
+    assert.ok(edge[2] >= 6.8 && edge[3] === 0);
+    return edge;
+  }
+  async function checkReversal(edge, event, releaseForward) {
+    // Let the opposing inputs cancel and the input clock stop before releasing forward.
+    await page.keyboard.down('s');
+    await page.evaluate(async () => {
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    });
+    assert.deepEqual(await position(), edge);
+    await watchIdleWake(page, event);
+    await releaseForward();
+    const reversal = await checkWakeFrames(page);
+    const z = Number(reversal.move.stats.match(/Eye 0\.00 1\.85 (\S+)/)[1]);
+    assert.ok(z > edge[2], `held S did not move backward after ${event}`);
+    return reversal;
+  }
   await settled();
   run.auto = await stats.innerText();
   run.start = await position();
@@ -428,27 +451,12 @@ async function exercise(mobile) {
     const moved = await change(
       async () => {
         await page.keyboard.down('w');
-        await page.waitForFunction(() =>
-          document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
-        );
-        await settled(16);
-        run.edge = await position();
-        assert.ok(run.edge[2] >= 6.8 && run.edge[3] === 0);
+        run.edge = await poolEdge();
         if (process.env.BASELINE) {
           await page.keyboard.up('w');
           await page.keyboard.down('s');
         } else {
-          // Let W and S cancel and the input clock stop before releasing W.
-          await page.keyboard.down('s');
-          await page.evaluate(async () => {
-            for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
-          });
-          assert.deepEqual(await position(), run.edge);
-          await watchIdleWake(page, 'keyup');
-          await page.keyboard.up('w');
-          run.reversal = await checkWakeFrames(page);
-          const z = Number(run.reversal.move.stats.match(/Eye 0\.00 1\.85 (\S+)/)[1]);
-          assert.ok(z > run.edge[2], 'held S did not move backward on release of W');
+          run.reversal = await checkReversal(run.edge, 'keyup', () => page.keyboard.up('w'));
         }
         await page.waitForFunction(() =>
           document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 9.'),
@@ -547,7 +555,24 @@ async function exercise(mobile) {
     await settled();
     assert.ok(await fits());
   }
-  if (!process.env.BASELINE) assert.ok(await page.evaluate(() => window.reprojected > 0));
+  if (!process.env.BASELINE) {
+    assert.ok(await page.evaluate(() => window.reprojected > 0));
+    await page.locator('canvas').focus();
+    const box = await page.locator('#stick').boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2 - 40;
+    for (const event of touch ? ['pointerup', 'pointercancel'] : ['pointerup']) {
+      if (touch) await touch('touchStart', [{ x, y, id: 1 }]);
+      else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+      }
+      const edge = await poolEdge();
+      run[event] = await checkReversal(edge, event, () =>
+        touch ? touch(event === 'pointerup' ? 'touchEnd' : 'touchCancel', []) : page.mouse.up(),
+      );
+      await page.keyboard.up('s');
+    }
+  }
   if (mobile) await back.tap();
   else await back.press('Enter');
   await page.waitForURL(url);

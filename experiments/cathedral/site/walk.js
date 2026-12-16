@@ -120,6 +120,7 @@ export function navigation(canvas, stick, view, wake, invalidate, enabled, resta
         finger = undefined;
         x = y = 0;
         stick.firstElementChild.style.transform = '';
+        if (keys.size) wake();
       };
   const axis = (a, b) => Number(keys.has(a)) - Number(keys.has(b));
   return {
