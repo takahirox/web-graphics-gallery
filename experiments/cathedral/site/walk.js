@@ -70,7 +70,10 @@ export function navigation(canvas, stick, view, wake, invalidate, enabled, resta
     keys.add(key);
     wake();
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => {
+    // Opposing inputs can leave the camera idle until one is released.
+    if (keys.delete(e.key.toLowerCase()) && (keys.size || x || y)) wake();
+  });
   canvas.onpointerdown = (e) => {
     if (!enabled() || drag || e.button !== 0) return;
     // A focused canvas can keep matching :focus-visible throughout a drag.

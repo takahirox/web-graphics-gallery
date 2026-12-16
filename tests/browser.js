@@ -153,7 +153,7 @@ async function checkFocus(page, name, touch) {
   await canvasFocus(page, false);
 }
 
-async function checkIdleWake(page, touch) {
+async function watchIdleWake(page, event) {
   await page.evaluate((event) => {
     const panel = document.querySelector('#diagnostics');
     const canvas = document.querySelector('canvas');
@@ -178,21 +178,30 @@ async function checkIdleWake(page, touch) {
       }
       requestAnimationFrame(capture);
     }, { once: true });
-  }, touch ? 'pointerdown' : 'keydown');
+  }, event);
+}
+
+async function checkWakeFrames(page) {
+  await page.waitForFunction(() => window.wakeFrames.length === 2);
+  const [wake, move] = await page.evaluate(() => window.wakeFrames);
+  assert.match(wake.stats, /History 16 ·/);
+  assert.ok(wake.same, 'idle wake changed the settled image');
+  assert.match(move.stats, /Reprojection · frame 1\n/);
+  assert.ok(!move.same, 'first step did not update the image');
+  return { wake, move };
+}
+
+async function checkIdleWake(page, touch) {
+  await watchIdleWake(page, touch ? 'pointerdown' : 'keydown');
   if (touch) {
     const box = await page.locator('#stick').boundingBox();
     await touch('touchStart', [{ x: box.x + box.width / 2, y: box.y + box.height / 2 - 40, id: 1 }]);
   } else await page.keyboard.down('w');
-  await page.waitForFunction(() => window.wakeFrames.length === 2);
+  const { wake, move } = await checkWakeFrames(page);
   if (touch) await touch('touchEnd', []);
   else await page.keyboard.up('w');
-  const [wake, move] = await page.evaluate(() => window.wakeFrames);
   assert.match(wake.stats, /Eye 0\.00 1\.85 10\.50/);
-  assert.match(wake.stats, /History 16 ·/);
-  assert.ok(wake.same, 'idle wake changed the settled image');
   assert.doesNotMatch(move.stats, /Eye 0\.00 1\.85 10\.50/);
-  assert.match(move.stats, /Reprojection · frame 1\n/);
-  assert.ok(!move.same, 'first step did not update the image');
   return { wake, move };
 }
 
@@ -422,10 +431,25 @@ async function exercise(mobile) {
         await page.waitForFunction(() =>
           document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
         );
-        await page.keyboard.up('w');
+        await settled(16);
         run.edge = await position();
         assert.ok(run.edge[2] >= 6.8 && run.edge[3] === 0);
-        await page.keyboard.down('s');
+        if (process.env.BASELINE) {
+          await page.keyboard.up('w');
+          await page.keyboard.down('s');
+        } else {
+          // Let W and S cancel and the input clock stop before releasing W.
+          await page.keyboard.down('s');
+          await page.evaluate(async () => {
+            for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+          });
+          assert.deepEqual(await position(), run.edge);
+          await watchIdleWake(page, 'keyup');
+          await page.keyboard.up('w');
+          run.reversal = await checkWakeFrames(page);
+          const z = Number(run.reversal.move.stats.match(/Eye 0\.00 1\.85 (\S+)/)[1]);
+          assert.ok(z > run.edge[2], 'held S did not move backward on release of W');
+        }
         await page.waitForFunction(() =>
           document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 9.'),
         );
