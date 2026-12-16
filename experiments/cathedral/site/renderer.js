@@ -166,7 +166,12 @@ export async function renderer(canvas, fail, fixture = false) {
   )
     throw Error('The WebGPU device does not support the required render targets.');
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
+  context.configure({
+    device,
+    format,
+    alphaMode: 'opaque',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
   const [mesh, hall, transport] = await Promise.all([
     geometry(fixture),
     resource('hall.wgsl').then((r) => r.text()),
@@ -310,11 +315,12 @@ export async function renderer(canvas, fail, fixture = false) {
     lastCamera = undefined;
     stillFrames = motionFrames = samples = 0;
   }
-  let color, mirrored, mirrorDepth, poolGroup, filmGroups;
+  let color, mirrored, mirrorDepth, poolGroup, filmGroups, bindFilm, preview;
   const targets = [];
   function resize(size) {
     for (const tex of targets) tex.destroy();
     targets.length = 0;
+    preview = undefined;
     [width, height] = size;
     canvas.width = width;
     canvas.height = height;
@@ -337,20 +343,24 @@ export async function renderer(canvas, fail, fixture = false) {
       ...surfaces,
     });
     const history = [allocate(size), allocate(size)];
-    filmGroups = history.map((output, i) => ({
-      output,
-      depth: depths[i],
-      bind: group(film, {
-        0: main.uniform,
-        1: shadow,
-        2: compare,
-        7: color,
-        8: history[1 - i],
-        9: depths[i],
-        15: prior,
-        25: depths[1 - i],
-      }),
-    }));
+    // The preview is allocated only after motion. Until then the shader skips this binding.
+    bindFilm = (snapshot = color) =>
+      history.map((output, i) => ({
+        output,
+        depth: depths[i],
+        bind: group(film, {
+          0: main.uniform,
+          1: shadow,
+          2: compare,
+          7: color,
+          8: history[1 - i],
+          9: depths[i],
+          15: prior,
+          25: depths[1 - i],
+          26: snapshot,
+        }),
+      }));
+    filmGroups = bindFilm();
     resetHistory();
   }
   function draw(size, view, changed, profile = false) {
@@ -384,8 +394,22 @@ export async function renderer(canvas, fail, fixture = false) {
     } else if (motionFrames) {
       stillFrames++;
       if (stillFrames > pauseFrames) motionFrames = 0;
+    } else if (changed || samples >= 16) {
+      stillFrames = 0;
     }
     const reuse = motionFrames > 0;
+    // Save the centered, filtered display once per stop. Keep the HDR films
+    // independent so even an interrupted exposure never accumulates the fade.
+    const savePreview = reuse && stillFrames === pauseFrames;
+    if (savePreview && !preview) {
+      preview = device.createTexture({
+        size,
+        format,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      targets.push(preview);
+      filmGroups = bindFilm(preview.createView());
+    }
     target = 1 - target;
     const { output, bind, depth: z } = filmGroups[target];
     if (reuse) queue.writeBuffer(prior.buffer, 0, old.uniform);
@@ -430,7 +454,7 @@ export async function renderer(canvas, fail, fixture = false) {
         Number(fixed),
         mesh.glass,
         motionFrames,
-        0,
+        Number(stillFrames > pauseFrames),
         0,
         0,
       ]);
@@ -532,12 +556,14 @@ export async function renderer(canvas, fail, fixture = false) {
     }
     if (!fixture) hall(reflection, mirrored, mirrorDepth, 0);
     hall(main, color, z, 2);
+    const display = context.getCurrentTexture();
     const pass = encoder.beginRenderPass({
-      colorAttachments: [attachment(context.getCurrentTexture().createView()), attachment(output)],
+      colorAttachments: [attachment(display.createView()), attachment(output)],
       timestampWrites: timing?.writes(4),
     });
     batch(pass, film, bind, 0, 3);
     pass.end();
+    if (savePreview) encoder.copyTextureToTexture({ texture: display }, { texture: preview }, size);
     timing?.resolve(encoder);
     queue.submit([encoder.finish()]);
     timing?.collect(advancing);

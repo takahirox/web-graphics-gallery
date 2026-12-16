@@ -6,7 +6,7 @@ struct Camera {
   sun: vec3f, seed: f32,
   jitter: vec2f, size: vec2f,
   mode:f32, fixture:f32, capture:f32, waterStart:f32,
-  motionFrames: f32,
+  motionFrames: f32, settling: f32,
 }
 @group(0) @binding(0) var<uniform> cam: Camera;
 @group(0) @binding(1) var shadow: texture_depth_2d;
@@ -29,6 +29,7 @@ const sunColor = vec3f(1,.77,.48);
 @group(0) @binding(14) var floorLight: texture_2d<f32>;
 @group(0) @binding(15) var<uniform> prior: Camera;
 @group(0) @binding(25) var oldDepth: texture_depth_2d;
+@group(0) @binding(26) var preview: texture_2d<f32>;
 const near = .04;
 struct Surface {
   @builtin(position) pos: vec4f,
@@ -438,5 +439,10 @@ struct Film { @location(0) display: vec4f, @location(1) mean: vec4f }
   }
   let x = mean*(.88-.14*dot(xy,xy));
   let mapped = (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
-  return Film(vec4f(pow(max(mapped,vec3f(0)),vec3f(1/2.2)),1),vec4f(mean,sample.a));
+  var display = pow(max(mapped,vec3f(0)),vec3f(1/2.2));
+  if (cam.settling>0) {
+    // Fade in display space so a lone HDR outlier cannot dominate the handoff.
+    display = mix(textureLoad(preview,pixel,0).rgb,display,smoothstep(0.,16.,cam.sampleCount));
+  }
+  return Film(vec4f(display,1),vec4f(mean,sample.a));
 }
