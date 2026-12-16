@@ -37,7 +37,8 @@ done
 npm run benchmark -- center pool aisle
 STAGE=unbounded npm run benchmark -- center
 STAGE=rebuild npm run benchmark -- center
-STILLS=1 PREFIX=views npm run benchmark -- entrance center aisle detail vault reverse pool focus
+STILLS=1 BASELINE="$base/dist" PREFIX=archiveViews npm run benchmark -- entrance center aisle detail vault reverse far pool
+STILLS=1 PREFIX=views npm run benchmark -- entrance center aisle detail vault reverse far pool focus
 STILLS=1 STAGE=nofocus npm run benchmark -- focus
 ```
 
@@ -45,8 +46,11 @@ The [transport test](../../tests/transport.js) writes linear readback summaries
 and diagnostic JPEGs under `evidence/transport/`. The [browser suite](../../tests/browser.js)
 records interaction screenshots and results in `evidence/browser/`. The
 [benchmark](../../tests/measure.js) saves raw samples, timestamps, convergence,
-change sequences and clean JPEGs under `evidence/*measure*/`. STILLS uses
-11 draws for eight stationary samples after the first three GI updates.
+change sequences and clean JPEGs under `evidence/*measure*/`. STILLS records
+draws and accumulated samples for each 960 × 540 capture. It stops when
+`draw()` reports eight samples and fails if it cannot reach eight in 11 draws.
+The baseline and views with cached lighting took eight draws. The upgraded
+entrance and 0° focus views took 11 because the GI updates reset history.
 Only the tests request a software adapter with browser flags.
 
 ## What the light transports
@@ -90,8 +94,11 @@ non-finite and excessive radiance, overlapping texels and invalid links.
 ## Architectural review
 
 Matched views use 960 × 540, the same camera and film exposure, 15° sun,
-dispersion 1 and eight accumulated image samples. The existing #5 JPEGs
-below matched regenerated baseline captures byte for byte.
+dispersion 1 and eight accumulated image samples. The six existing #5 JPEGs
+below matched regenerated baseline captures byte for byte. For the new
+`far` pair, I verified the walk from the entrance along the aisle at x = 7
+to z = −14, then across to (2.5, 1.85, −14) in both revisions. The camera
+looks back toward the entrance along positive z.
 
 | Baseline | Current | Inspection |
 | --- | --- | --- |
@@ -99,7 +106,8 @@ below matched regenerated baseline captures byte for byte.
 | [Aisle](aisle.jpg) | [Aisle](gi/aisle.jpg) | Window colors appear in polished paving. The alternating light levels continue past the pier bases. |
 | [Column](detail.jpg) | [Column](gi/detail.jpg) | Rounded shafts, narrow flutes, layered capitals and stone joints remain distinct. Deep recesses are dark and small metal highlights can shimmer in motion. |
 | [Vault](vault.jpg) | [Vault](gi/vault.jpg) | The darker ceiling shows paired ribs, cut edges and reflected gold along the ridge. Independent charts can leave small tonal changes across the curved shell. |
-| [Opposite end](reverse.jpg) | [Opposite end](gi/reverse.jpg) | The segmented reveal gives the rose a visible depth and casts a rim shadow. The radial lead pattern remains procedural. |
+| [Entrance rose](reverse.jpg) | [Entrance rose](gi/reverse.jpg) | The segmented reveal gives the rose a visible depth and casts a rim shadow. The radial lead pattern remains procedural. |
+| [Far end](far.jpg) | [Far end](gi/far.jpg) | The crystal overlaps the right side of the entrance rose. Sunlit bays on the right reflect across the paving and pool. Brass highlights trace the darker fluted piers on the left, where the baseline showed broad rainbow bands. |
 | [Pool](pool.jpg) | [Pool](gi/pool.jpg) | The pool reflects off-screen windows and crystal above a shadowed tile bed. The former painted folds are gone. |
 
 At 0° compare [focused light disabled](gi/no-focus.jpg) with
