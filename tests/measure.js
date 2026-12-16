@@ -5,7 +5,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 
 const width = Number(process.env.WIDTH || 480);
 if (![480, 960].includes(width)) throw Error('Use WIDTH=480 or 960');
-const out = 'evidence/measure' + (process.env.STAGE || '') + width;
+const out =
+  'evidence/' + (process.env.PREFIX || '') + 'measure' + (process.env.STAGE || '') + width;
 await mkdir(out, { recursive: true });
 const { server, url } = await preview();
 const browser = await chromium.launch(launchOptions);
@@ -18,20 +19,42 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.route('**/main.js', (r) => r.fulfill({ body: '', contentType: 'text/javascript' }));
   // Measure individual costs without exposing switches to visitors.
-  if (process.env.STAGE) {
+  if (process.env.STAGE === 'nofocus') {
+    await page.route('**/lighting.js', async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      if (!source.includes('if (!mesh.fixture)')) throw Error('Focus source changed');
+      await route.fulfill({ response, body: source.replace('if (!mesh.fixture)', 'if (false)') });
+    });
+  } else if (process.env.STAGE) {
     await page.route('**/renderer.js', async (route) => {
       const response = await route.fetch();
       const source = await response.text();
       const variants = {
-        rebuild: ['const update = cachedSun', 'cachedSun = undefined; const update = cachedSun'],
+        rebuild: ['const update =', 'cachedSun = undefined; const update ='],
+        unbounded: ['if (cam === reflection)', 'if (false)'],
         full: ['Math.ceil(x / 2)', 'Math.ceil(x)'],
       };
       const [from, to] = variants[process.env.STAGE];
       if (!source.includes(from)) throw Error('Stage source changed');
-      await route.fulfill({ response, body: source.replace(from, to) });
+      let body = source.replace(from, to);
+      if (process.env.STAGE === 'full')
+        body = body.replace('if (cam === reflection)', 'if (false)');
+      await route.fulfill({ response, body });
+    });
+  }
+  if (process.env.BASELINE) {
+    const { readFile } = await import('node:fs/promises');
+    await page.route(/\/(renderer.js|hall.wgsl|scene.wasm|mineral.js)$/, async (route) => {
+      const file = new URL(route.request().url()).pathname.split('/').pop();
+      await route.fulfill({
+        body: await readFile(process.env.BASELINE + '/cathedral/' + file),
+        contentType: file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream',
+      });
     });
   }
   await page.goto(url + 'cathedral/');
+  const started = performance.now();
   console.log(
     browser.version(),
     await page.evaluate(async () => {
@@ -42,11 +65,12 @@ try {
       return [scene.adapter.vendor, scene.adapter.architecture, scene.triangles];
     }),
   );
+  const loadMs = performance.now() - started;
   for (const name of process.argv.slice(2).length
     ? process.argv.slice(2)
     : ['center', 'offset', 'aisle', 'reverse', 'sun', 'detail', 'pool', 'entrance', 'vault']) {
     const result = await page.evaluate(
-      async ([name, width]) => {
+      async ([name, width, still]) => {
         function view(i) {
           const x = (name === 'offset' ? 3 : 0) + 0.25 * Math.sin(i * 0.3);
           const views = {
@@ -54,6 +78,7 @@ try {
             reverse: [[2, 1.85, 8], Math.PI + 0.27, 0.32],
             detail: [[4.5, 1.85, 4], 0.43, 0.4],
             pool: [[0, 1.85, 6.9], 0, -0.71],
+            focus: [[4.05, 1.85, 3.3], 0.25, -0.58],
             vault: [[1, 1.85, 4], -0.35, 1.39],
             entrance: [[0, 1.85, 10.5], 0, 0.11],
           };
@@ -66,9 +91,24 @@ try {
             eye,
             yaw: yaw + (views[name] ? x * 0.1 : 0),
             pitch,
-            sun: name === 'sun' ? -36 : 15,
+            sun: name === 'sun' ? -36 : name === 'focus' ? 0 : 15,
             dispersion: 1,
           };
+        }
+        if (still) {
+          for (let i = 0; i < 11; i++) scene.draw([960, 540], view(0), i === 0);
+          return { summary: { name }, image: canvas.toDataURL('image/jpeg', 0.95) };
+        }
+        const convergence = [];
+        const size = [width, (width * 9) / 16];
+        for (let i = 0; i < 19; i++) {
+          const start = performance.now();
+          const n = scene.draw(size, view(0), i === 0, true);
+          await scene.queue.onSubmittedWorkDone();
+          const ms = performance.now() - start;
+          await scene.timer?.pending;
+          convergence.push({ ms, n, bounce: scene.gi?.bounces, gi: scene.timer?.giMs });
+          if (n === 16) break;
         }
         const times = [],
           passes = [];
@@ -99,15 +139,38 @@ try {
           fps: 30000 / times.reduce((a, b) => a + b),
           gpuMedian: passes.length ? [0, 1, 2].map((j) => median(passes.map((p) => p[j]))) : null,
         };
+        // Time presented animation callbacks separately from serialized throughput.
+        const ticks = [];
+        for (let i = 0; i < 37; i++) {
+          ticks.push(await new Promise(requestAnimationFrame));
+          scene.draw(size, view(i), true);
+        }
+        await scene.queue.onSubmittedWorkDone();
+        summary.rafFps = 30000 / (ticks[36] - ticks[6]);
+        summary.settleMs = convergence.reduce((a, b) => a + b.ms, 0);
+        summary.firstMs = convergence[0].ms;
         const start = performance.now();
         for (let i = 0; i < 8; i++) scene.draw([960, 540], view(0), i === 0);
         await scene.queue.onSubmittedWorkDone();
         summary.stillMs = performance.now() - start;
-        return { summary, times, passes, image: canvas.toDataURL('image/jpeg', 0.95) };
+        const image = canvas.toDataURL('image/jpeg', 0.95);
+        const changes = [];
+        for (const sun of [-36, 15]) {
+          for (let i = 0; i < 4; i++) {
+            const start = performance.now();
+            scene.draw(size, { ...view(0), sun }, i === 0, true);
+            await scene.queue.onSubmittedWorkDone();
+            const ms = performance.now() - start;
+            await scene.timer?.pending;
+            changes.push({ ms, gi: scene.timer?.giMs });
+          }
+        }
+        return { summary, times, passes, image, changes, convergence, ticks };
       },
-      [name, width],
+      [name, width, !!process.env.STILLS],
     );
     if (errors.length) throw Error(errors.join('\n'));
+    result.summary.loadMs = loadMs;
     console.log(result.summary);
     const { image, ...data } = result;
     await writeFile(out + '/' + name + '.jpg', Buffer.from(image.split(',')[1], 'base64'));

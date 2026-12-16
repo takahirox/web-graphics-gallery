@@ -17,7 +17,8 @@ let changed = true,
   stopped = false,
   photo = false,
   captureId = 0;
-const view = {};
+const debug = new URLSearchParams(location.search);
+const view = { gi: { off: 1, indirect: 2 }[debug.get('gi')] || 0 };
 const stick = find('#stick');
 let pending = false,
   scene,
@@ -127,6 +128,9 @@ function frame(now) {
       }
     }
     idleFrames = changed ? 0 : idleFrames + 1;
+    view.bounces =
+      Math.trunc(Number(debug.get('bounces'))) ||
+      (mode === 'low' || (mobile && mode === 'auto') ? 2 : 4);
     const samples = scene.draw(size, view, changed, !stats.hidden);
     changed = false;
     if (!status.hidden) {
@@ -140,6 +144,8 @@ function frame(now) {
       `${canvas.width} × ${canvas.height} · ${Math.round((100 * canvas.width) / (canvas.clientWidth * devicePixelRatio))}%`,
       `History ${samples} · WebGPU`,
       `WASM · ${scene.triangles} triangles`,
+      `GI ${view.gi === 1 ? 'off' : scene.gi.bounces + ' bounces · 64 rays'}`,
+      `Last GI batch ${scene.timer?.giMs?.toFixed(2) ?? '—'} ms`,
       `Probe updates ${scene.builds}`,
       gpu
         ? `GPU passes ${gpu.reduce((a, b) => a + b).toFixed(2)} ms`

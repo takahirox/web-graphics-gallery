@@ -2,7 +2,8 @@ const experiments = [
   {
     path: 'cathedral/',
     title: 'The Light Cathedral',
-    description: 'Walk the vaulted aisles and split sunlight through a floating prism.',
+    description:
+      'Follow light from stained glass across the vaults and split sunlight through a floating prism.',
     preview: 'preview.jpg',
     techniques: ['WebGPU', 'C++', 'WASM'],
   },
