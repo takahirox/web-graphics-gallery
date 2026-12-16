@@ -39,12 +39,19 @@ Opening HTML via `file:` can block module, shader and WASM requests.
 
 ## The Light Cathedral
 
+Colored windows and sunlit stone illuminate the hall through a cached,
+multi-bounce radiosity solution. A build-time ray pass records which surfaces
+can see one another. WebGPU updates their light as the sun or prism changes.
+The initial load includes a roughly 5 MB visibility graph.
+
 Walk with **WASD** and drag or hold the arrow keys to look around.
 On touchscreens move the left stick and drag anywhere on the scene to look.
 Walk sideways before reaching the pool to enter either aisle. Press **R** or
 use the reset arrow to return to the entrance.
 Tab to the sliders to move the sun or vary the glass dispersion.
-The quality menu sets the pixel budget. The pulse icon shows diagnostics.
+Low and mobile Auto use two diffuse gathers. Other presets use four.
+The pulse icon shows bounce progress and timings. For a comparison, append
+`?gi=off`, `?bounces=1` or `?gi=indirect` to the cathedral URL.
 The camera button accumulates 16 samples at higher resolution. Use **Save PNG**
 when ready and **Done** to resume. **Gallery** returns to the collection.
 
@@ -72,6 +79,8 @@ approximations, data format and performance limits.
 
 `npm test` runs Node tests on the built module and quality controller, then
 Playwright Chromium with the SwiftShader WebGPU adapter against a temporary loopback server.
+The partition and cathedral tests read back HDR lighting and save fixed-exposure
+comparisons in `evidence/transport/`.
 The suite exercises both desktop and emulated touch viewports. Inspect
 `evidence/browser/` for screenshots and `results.json` for device context,
 camera states, pixel differences and buffer sizes. Tests fail on browser

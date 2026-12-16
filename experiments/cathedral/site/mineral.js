@@ -31,7 +31,8 @@ export function mineral(device) {
     data[4 * i] = 128 + h * 390;
     data[4 * i + 1] = 128 + 640 * (height[i % size === size - 1 ? i + 1 - size : i + 1] - h);
     data[4 * i + 2] = 128 + 640 * (height[(i + size) % height.length] - h);
-    data[4 * i + 3] = 255;
+    // Roughness follows local relief. Average it along with the slopes.
+    data[4 * i + 3] = 86 + 430 * Math.abs(h) + 0.3 * Math.abs(data[4 * i + 1] - data[4 * i + 2]);
   }
   for (let w = size, mipLevel = 0; w >= 1; w /= 2, mipLevel++) {
     device.queue.writeTexture({ texture, mipLevel }, data, { bytesPerRow: w * 4 }, [w, w]);

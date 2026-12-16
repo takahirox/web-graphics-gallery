@@ -145,7 +145,11 @@ async function exercise(mobile) {
     assert.ok(run[mode].includes(size.join(' × ')));
     assert.match(run[mode], /Converged · idle/);
   }
-  assert.match(run.high, /Probe updates 1\n/);
+  assert.match(run.auto, /GI [24] bounces · 64 rays/);
+  assert.match(run.low, /GI 2 bounces · 64 rays/);
+  assert.match(run.high, /GI 4 bounces · 64 rays/);
+  const builds = (text) => Number(text.match(/Probe updates (\d+)/)[1]);
+  assert.equal(builds(run.high), mobile ? 3 : 5);
   await shot(page, name + '-high');
   await page.locator('#stats').click();
   const initial = await pixels(page, await shot(page, name + '-initial'));
@@ -244,10 +248,10 @@ async function exercise(mobile) {
     assert.ok((await position())[4] < 0);
     await change(() => page.locator('#reset').click(), 'reset', moved);
     assert.deepEqual(await position(), run.start);
-    assert.match(await stats.innerText(), /Probe updates 1\n/);
+    assert.equal(builds(await stats.innerText()), builds(run.high));
     const sunset = await change(() => page.locator('#sun').press('Home'), 'sun', initial);
     await change(() => page.locator('#dispersion').press('End'), 'dispersion', sunset);
-    assert.match(await stats.innerText(), /Probe updates 3\n/);
+    assert.equal(builds(await stats.innerText()), builds(run.high) + 4);
     const photoStart = Date.now();
     await page.locator('#photo').click();
     await page.getByText(/Rendering \d+ \/ 16/).waitFor();
@@ -301,9 +305,11 @@ async function exercise(mobile) {
 try {
   await exercise(false);
   await exercise(true);
-  for (const failure of ['unsupported', 'device', 'loss', 'WebAssembly']) {
+  for (const failure of ['unsupported', 'device', 'loss', 'WebAssembly', 'lighting']) {
     const page = await open();
-    if (failure === 'WebAssembly')
+    if (failure === 'lighting')
+      await page.route('**/transfer-*.bin', (r) => r.fulfill({ status: 200, body: 'invalid' }));
+    else if (failure === 'WebAssembly')
       await page.route('**/scene.wasm', (r) => r.fulfill({ status: 200, body: 'invalid' }));
     else
       await page.addInitScript((failure) => {
@@ -334,6 +340,7 @@ try {
         device: /start the WebGPU device/,
         loss: /device lost/,
         WebAssembly: /WebAssembly/,
+        lighting: /lighting data/,
       }[failure],
     );
     assert.ok(await page.locator('canvas').isHidden());

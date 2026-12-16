@@ -13,6 +13,13 @@ mkdir -p dist/cathedral
 cp -R gallery/. dist/
 cp LICENSE dist/LICENSE.txt
 cp -R experiments/cathedral/site/. dist/cathedral/
-em++ experiments/cathedral/scene.cpp -std=c++17 -O3 -Wall -Wextra -Werror \
+compile() {
+  em++ experiments/cathedral/scene.cpp -std=c++17 -O3 -Wall -Wextra -Werror \
   -fno-exceptions -fno-rtti --no-entry -sSTANDALONE_WASM \
-  -Wl,--export=build -Wl,--export=vertices -Wl,--export=planes -Wl,--export=opaque -Wl,--export=room -Wl,--export=glass -o dist/cathedral/scene.wasm
+  -sINITIAL_MEMORY=33554432 -Wl,--export=box -Wl,--export=cell_count -Wl,--export=surfels -Wl,--export=layout \
+  -Wl,--export=build -Wl,--export=vertices -Wl,--export=planes -Wl,--export=opaque -Wl,--export=room -Wl,--export=glass "$@"
+}
+compile -Wl,--export=focus -Wl,--export=floor_image -o dist/cathedral/scene.wasm
+compile -DBAKE -Wl,--export=bake -o dist/baker.wasm
+node scripts/bake.js dist/baker.wasm
+node -e "require('node:fs').unlinkSync('dist/baker.wasm')"
