@@ -1,4 +1,10 @@
-# The Light Cathedral · lighting study for #7
+# The Light Cathedral
+
+See the [moving-camera study for #9](motion.md) for current image history,
+specular filtering, interaction tests and timings. The lighting study below
+records the earlier renderer.
+
+## Lighting study for #7
 
 [Rendering design](../../experiments/cathedral/README.md) ·
 [Previous study](previous.md) · [Issue](https://github.com/takahirox/web-graphics-gallery/issues/7)

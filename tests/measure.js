@@ -99,6 +99,7 @@ try {
           };
         }
         function drawStill() {
+          scene.resetHistory?.();
           const camera = view(0);
           const target = 8;
           // Four GI gathers can reset history three times after the first draw.
