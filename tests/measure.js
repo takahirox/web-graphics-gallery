@@ -68,7 +68,7 @@ try {
   const loadMs = performance.now() - started;
   for (const name of process.argv.slice(2).length
     ? process.argv.slice(2)
-    : ['center', 'offset', 'aisle', 'reverse', 'sun', 'detail', 'pool', 'entrance', 'vault']) {
+    : ['center', 'offset', 'aisle', 'reverse', 'sun', 'detail', 'pool', 'entrance', 'far', 'vault']) {
     const result = await page.evaluate(
       async ([name, width, still]) => {
         function view(i) {
@@ -81,6 +81,7 @@ try {
             focus: [[4.05, 1.85, 3.3], 0.25, -0.58],
             vault: [[1, 1.85, 4], -0.35, 1.39],
             entrance: [[0, 1.85, 10.5], 0, 0.11],
+            far: [[2.5, 1.85, -14], Math.PI + 0.14, 0.11],
           };
           const [eye, yaw, pitch] = views[name] || [
             [x, 2.65, Math.sqrt(11.5 ** 2 - x * x)],
@@ -95,9 +96,20 @@ try {
             dispersion: 1,
           };
         }
+        function drawStill() {
+          const camera = view(0);
+          const target = 8;
+          // Four GI gathers can reset history three times after the first draw.
+          let samples = 0;
+          for (let draws = 1; draws <= target + 3; draws++) {
+            samples = scene.draw([960, 540], camera, draws === 1);
+            if (samples === target) return { draws, samples };
+          }
+          throw Error(`${name}: expected ${target} accumulated samples, got ${samples}`);
+        }
         if (still) {
-          for (let i = 0; i < 11; i++) scene.draw([960, 540], view(0), i === 0);
-          return { summary: { name }, image: canvas.toDataURL('image/jpeg', 0.95) };
+          const summary = { name, ...drawStill() };
+          return { summary, image: canvas.toDataURL('image/jpeg', 0.95) };
         }
         const convergence = [];
         const size = [width, (width * 9) / 16];
@@ -150,7 +162,7 @@ try {
         summary.settleMs = convergence.reduce((a, b) => a + b.ms, 0);
         summary.firstMs = convergence[0].ms;
         const start = performance.now();
-        for (let i = 0; i < 8; i++) scene.draw([960, 540], view(0), i === 0);
+        Object.assign(summary, drawStill());
         await scene.queue.onSubmittedWorkDone();
         summary.stillMs = performance.now() - start;
         const image = canvas.toDataURL('image/jpeg', 0.95);
