@@ -30,7 +30,7 @@ export function walk(view, side, forward, seconds) {
   return view.eye[0] !== x || view.eye[2] !== z;
 }
 
-export function navigation(canvas, stick, view, invalidate, enabled) {
+export function navigation(canvas, stick, view, wake, invalidate, enabled, restart) {
   const keys = new Set();
   let drag,
     finger,
@@ -45,11 +45,13 @@ export function navigation(canvas, stick, view, invalidate, enabled) {
   function restore() {
     release();
     reset(view);
-    invalidate();
+    restart();
   }
   function turn(yaw, pitch) {
+    const nextPitch = clamp(view.pitch + pitch, -1.5, 1.5);
+    if (!yaw && nextPitch === view.pitch) return;
     view.yaw += yaw;
-    view.pitch = clamp(view.pitch + pitch, -1.5, 1.5);
+    view.pitch = nextPitch;
     invalidate();
   }
   reset(view);
@@ -66,9 +68,12 @@ export function navigation(canvas, stick, view, invalidate, enabled) {
       return;
     e.preventDefault();
     keys.add(key);
-    invalidate();
+    wake();
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => {
+    // Opposing inputs can leave the camera idle until one is released.
+    if (keys.delete(e.key.toLowerCase()) && (keys.size || x || y)) wake();
+  });
   canvas.onpointerdown = (e) => {
     if (!enabled() || drag || e.button !== 0) return;
     // A focused canvas can keep matching :focus-visible throughout a drag.
@@ -105,7 +110,7 @@ export function navigation(canvas, stick, view, invalidate, enabled) {
     x = dx / divisor;
     y = -dy / divisor;
     stick.firstElementChild.style.transform = `translate(${x * 30}px,${-y * 30}px)`;
-    invalidate();
+    wake();
   };
   stick.onpointerup =
     stick.onpointercancel =
@@ -115,6 +120,7 @@ export function navigation(canvas, stick, view, invalidate, enabled) {
         finger = undefined;
         x = y = 0;
         stick.firstElementChild.style.transform = '';
+        if (keys.size) wake();
       };
   const axis = (a, b) => Number(keys.has(a)) - Number(keys.has(b));
   return {

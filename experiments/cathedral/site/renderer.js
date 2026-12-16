@@ -166,7 +166,12 @@ export async function renderer(canvas, fail, fixture = false) {
   )
     throw Error('The WebGPU device does not support the required render targets.');
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
+  context.configure({
+    device,
+    format,
+    alphaMode: 'opaque',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
   const [mesh, hall, transport] = await Promise.all([
     geometry(fixture),
     resource('hall.wgsl').then((r) => r.text()),
@@ -267,10 +272,12 @@ export async function renderer(canvas, fail, fixture = false) {
       })),
     });
   }
-  const primary = { buffer: buffer(112) };
+  const cameraBuffer = () => ({ buffer: buffer(128) });
+  const prior = cameraBuffer();
+  const primary = cameraBuffer();
   const gi = await lighting(device, module, mesh, primary, shadow, compare, probe, group, buffer);
   const surfaces = { 12: gi.charts, 13: gi.atlas, 14: gi.floor };
-  function camera(uniform = { buffer: buffer(112) }, capture = false) {
+  function camera(uniform = cameraBuffer(), capture = false) {
     return {
       uniform,
       room: group(stone, {
@@ -298,11 +305,22 @@ export async function renderer(canvas, fail, fixture = false) {
     cachedMode,
     cachedLimit,
     builds = 0;
-  let color, z, mirrored, mirrorDepth, poolGroup, filmGroups;
+  // Image validity is independent of both the GI cache and stationary sample count.
+  const pauseFrames = 2;
+  let lastCamera,
+    motionFrames = 0,
+    stillFrames = 0,
+    target = 0;
+  function resetHistory() {
+    lastCamera = undefined;
+    stillFrames = motionFrames = samples = 0;
+  }
+  let color, mirrored, mirrorDepth, poolGroup, filmGroups, bindFilm, preview;
   const targets = [];
   function resize(size) {
     for (const tex of targets) tex.destroy();
     targets.length = 0;
+    preview = undefined;
     [width, height] = size;
     canvas.width = width;
     canvas.height = height;
@@ -313,7 +331,7 @@ export async function renderer(canvas, fail, fixture = false) {
     }
     const half = size.map((x) => Math.ceil(x / 2));
     color = allocate(size);
-    z = allocate(size, depth);
+    const depths = [allocate(size, depth), allocate(size, depth)];
     mirrored = allocate(half);
     mirrorDepth = allocate(half, depth);
     poolGroup = group(water, {
@@ -325,18 +343,25 @@ export async function renderer(canvas, fail, fixture = false) {
       ...surfaces,
     });
     const history = [allocate(size), allocate(size)];
-    filmGroups = history.map((output, i) => ({
-      output,
-      bind: group(film, {
-        0: main.uniform,
-        1: shadow,
-        2: compare,
-        7: color,
-        8: history[1 - i],
-        9: z,
-      }),
-    }));
-    samples = 0;
+    // The preview is allocated only after motion. Until then the shader skips this binding.
+    bindFilm = (snapshot = color) =>
+      history.map((output, i) => ({
+        output,
+        depth: depths[i],
+        bind: group(film, {
+          0: main.uniform,
+          1: shadow,
+          2: compare,
+          7: color,
+          8: history[1 - i],
+          9: depths[i],
+          15: prior,
+          25: depths[1 - i],
+          26: snapshot,
+        }),
+      }));
+    filmGroups = bindFilm();
+    resetHistory();
   }
   function draw(size, view, changed, profile = false) {
     if (size[0] !== width || size[1] !== height) resize(size);
@@ -354,7 +379,40 @@ export async function renderer(canvas, fail, fixture = false) {
       (advancing && gi.bounces + 1 === limit) ||
       (cachedLimit !== limit && gi.bounces === limit);
     cachedLimit = limit;
-    samples = changed || advancing || capture ? 1 : samples + 1;
+    if (advancing || capture) resetHistory();
+    const old = lastCamera;
+    const distance = old ? Math.hypot(...view.eye.map((x, i) => x - old.eye[i])) : 0;
+    const turn = old ? Math.hypot(view.yaw - old.yaw, view.pitch - old.pitch) : 0;
+    const moving = distance > 0 || turn > 0;
+    // The first draw leaving reprojection starts a fresh stationary exposure.
+    samples = changed || moving || motionFrames ? 1 : samples + 1;
+    // Pointer updates can skip draws. Hold the Halton phase during short pauses
+    // so the next camera step still visits the next point in the sequence.
+    if (moving) {
+      stillFrames = 0;
+      motionFrames = distance <= 0.5 && turn <= 0.22 ? motionFrames + 1 : 0;
+    } else if (motionFrames) {
+      stillFrames++;
+      if (stillFrames > pauseFrames) motionFrames = 0;
+    } else if (changed || samples >= 16) {
+      stillFrames = 0;
+    }
+    const reuse = motionFrames > 0;
+    // Save the centered, filtered display once per stop. Keep the HDR films
+    // independent so even an interrupted exposure never accumulates the fade.
+    const savePreview = reuse && stillFrames === pauseFrames;
+    if (savePreview && !preview) {
+      preview = device.createTexture({
+        size,
+        format,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      targets.push(preview);
+      filmGroups = bindFilm(preview.createView());
+    }
+    target = 1 - target;
+    const { output, bind, depth: z } = filmGroups[target];
+    if (reuse) queue.writeBuffer(prior.buffer, 0, old.uniform);
     const angle = (view.sun * Math.PI) / 180;
     const sun = [-0.84 * Math.cos(angle), 0.542586, 0.84 * Math.sin(angle)];
     const yaw = view.yaw,
@@ -369,34 +427,39 @@ export async function renderer(canvas, fail, fixture = false) {
       [-sy * sp, cp, cy * sp],
     ];
     const focal = 2 * Math.min(height, width * 1.12);
+    const phase = reuse ? ((motionFrames - 1) % 16) + 1 : samples;
+    // Ease the raster sample back to pixel center while filtering stays active.
+    const amplitude = reuse ? 1.4 * (1 - stillFrames / pauseFrames) : 2;
     const jitter =
-      samples === 1
+      !reuse && samples === 1
         ? [0, 0]
-        : [(2 * halton(samples, 2)) / width, (2 * halton(samples, 3)) / height];
+        : [(amplitude * halton(phase, 2)) / width, (amplitude * halton(phase, 3)) / height];
     function write(cam, eye, [forward, right, up], fixed = false) {
-      queue.writeBuffer(
-        cam.uniform.buffer,
+      const data = new Float32Array([
+        ...eye,
+        view.dispersion,
+        ...forward,
+        samples,
+        ...right,
+        fixed ? 1 : focal / width,
+        ...up,
+        fixed ? 1 : focal / height,
+        ...sun,
+        phase,
+        ...(fixed ? [0, 0] : jitter),
+        width,
+        height,
+        mode,
+        Number(fixture),
+        Number(fixed),
+        mesh.glass,
+        motionFrames,
+        Number(stillFrames > pauseFrames),
         0,
-        new Float32Array([
-          ...eye,
-          view.dispersion,
-          ...forward,
-          samples,
-          ...right,
-          fixed ? 1 : focal / width,
-          ...up,
-          fixed ? 1 : focal / height,
-          ...sun,
-          samples,
-          ...(fixed ? [0, 0] : jitter),
-          width,
-          height,
-          mode,
-          Number(fixture),
-          Number(fixed),
-          mesh.glass,
-        ]),
-      );
+        0,
+      ]);
+      queue.writeBuffer(cam.uniform.buffer, 0, data);
+      if (cam === main) lastCamera = { eye: [...eye], yaw, pitch, uniform: data };
     }
     const flip = ([x, y, z]) => [x, -y, z];
     write(main, view.eye, basis);
@@ -405,7 +468,7 @@ export async function renderer(canvas, fail, fixture = false) {
     const attachment = (view) => ({
       view,
       loadOp: 'clear',
-      clearValue: mode === 2 || fixture ? [0, 0, 0, 1] : [0.12, 0.21, 0.26, 1],
+      clearValue: mode === 2 || fixture ? [0, 0, 0, 0] : [0.12, 0.21, 0.26, 0],
       storeOp: 'store',
     });
     function begin(output, depthView, index) {
@@ -493,13 +556,14 @@ export async function renderer(canvas, fail, fixture = false) {
     }
     if (!fixture) hall(reflection, mirrored, mirrorDepth, 0);
     hall(main, color, z, 2);
-    const { output, bind } = filmGroups[samples % 2];
+    const display = context.getCurrentTexture();
     const pass = encoder.beginRenderPass({
-      colorAttachments: [attachment(context.getCurrentTexture().createView()), attachment(output)],
+      colorAttachments: [attachment(display.createView()), attachment(output)],
       timestampWrites: timing?.writes(4),
     });
     batch(pass, film, bind, 0, 3);
     pass.end();
+    if (savePreview) encoder.copyTextureToTexture({ texture: display }, { texture: preview }, size);
     timing?.resolve(encoder);
     queue.submit([encoder.finish()]);
     timing?.collect(advancing);
@@ -507,6 +571,10 @@ export async function renderer(canvas, fail, fixture = false) {
   }
   return {
     draw,
+    resetHistory,
+    get motionFrames() {
+      return motionFrames;
+    },
     gi,
     async readLighting() {
       const data = device.createBuffer({

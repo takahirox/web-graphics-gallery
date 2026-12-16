@@ -115,6 +115,60 @@ or cube draws recur during a settled walk.
   refracts toward a tiled bed 0.42 units below the water. Ripples can stretch
   edge pixels. The mirror still includes surfaces outside the primary view.
 
+## Moving-camera reconstruction
+
+The scene is static. At a fixed internal size the renderer retains two
+depth views and two linear HDR films. They swap on **every** draw, even
+when the stationary sample count stays at one. A snapshot of the previous
+camera includes a copy of the eye because walking mutates that array.
+The 16-position base-2/3 Halton sequence spans 0.7 pixel during motion.
+Its reduced extent limits jitter at newly exposed surfaces.
+
+The film shader uses the current jittered depth to estimate a world point
+on the unjittered pixel-center ray. Projecting it into the previous
+camera gives a coordinate on the resolved pixel grid. Each bilinear tap
+must be in bounds, near the expected linear depth and consistent with
+the material and geometric normal. The HDR alpha stores an exact integer
+with three material bits and three, two and three bits for the normal
+components. The filter tolerates small changes across a curved face.
+Thin, nearly coplanar surfaces of the same class can still match.
+
+A five-pixel cross recenters current shading and bounds previous color.
+The bound allows small changes in shaft lighting and limits contributions
+from exceptionally bright neighbors. Motion in pixels and valid coverage
+reduce trust. Brass and paving retain at most 38% history, other opaque
+surfaces at most 68%. The prism and water carry tag zero and never reuse
+primary-hit history. Their optical rays use the local surface derivatives
+to estimate the center hit. Coverage still jitters at their silhouettes.
+The stationary optics use the original subpixel rays. Floor caustics stay
+in world space and are refreshed with the lighting solution.
+
+[Material filtering](site/hall.wgsl) adds bounded normal variance to
+squared GGX alpha. The dominant screen derivative of the geometric normal
+sets the direction of two reflection samples on curved glossy surfaces
+during motion. The center correction avoids sending a narrow reflection
+back and forth with jitter. Roughness and curvature set the cube mip for bilinear
+lookup. At rest, the 16 samples already integrate over the pixel,
+so a narrower footprint and one cube lookup suffice. Box integration
+gives thin inlays, mortar and bevels fractional coverage while the mineral
+mips filter slopes and roughness.
+
+A translation over 0.5 units or an angular step over 0.22 radians cuts
+history. Reset, visibility return, resize, changes of internal resolution
+or preset, photo transitions and lighting updates also discard it.
+Pointer updates can arrive less often than draws. After a small camera
+step, the next two unchanged draws keep reprojection and the moving
+reflection filter active. They hold the Halton phase and reduce the
+jitter offset to half, then zero. The renderer saves that centered
+display in a GPU texture. A third unchanged draw starts a separate
+16-sample linear exposure. The film pass fades from the saved display
+to the tone-mapped exposure with a smoothstep over the sample count.
+This limits the influence of early bright samples. The fade never
+enters HDR history and ends at sample 16. Moving again or resetting
+history cancels it immediately, including on entry to photo mode.
+The [motion study](../../docs/cathedral/motion.md)
+covers costs, validation and residual aliasing.
+
 ## Walking and diagnostics
 
 [Walking](site/walk.js) fixes the eye 1.71 above paving, limits movement
@@ -128,6 +182,7 @@ Use `?gi=off` for direct lighting and optics, `?gi=indirect` for diffuse
 transport alone, or `?bounces=1` through `?bounces=8` for a fixed budget.
 The pulse button shows the iteration, history, capture count, optional GPU
 timings and pose. Completion means the selected finite budget has been
-reached. Each light update and camera change resets image history. After
-16 stationary samples the renderer sleeps. Photo freezes motion and exports
+reached. History counts stationary samples. The reprojection line counts
+camera steps and holds its value during short pauses. After 16 stationary
+samples the renderer sleeps. Photo freezes motion and exports
 16 samples at 1.5 times base dimensions with a 4096-pixel edge limit.

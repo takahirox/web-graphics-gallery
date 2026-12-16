@@ -21,6 +21,7 @@ const debug = new URLSearchParams(location.search);
 const view = { gi: { off: 1, indirect: 2 }[debug.get('gi')] || 0 };
 const stick = find('#stick');
 let pending = false,
+  done = false,
   scene,
   movement,
   previous;
@@ -34,6 +35,11 @@ function wake() {
 function invalidate() {
   changed = true;
   wake();
+}
+
+function restart() {
+  scene.resetHistory();
+  invalidate();
 }
 
 function setNavigationEnabled(enabled) {
@@ -54,7 +60,7 @@ function controls() {
     };
     input.oninput();
   }
-  find('#quality').onchange = invalidate;
+  find('#quality').onchange = restart;
   find('#stats').onclick = (event) => {
     stats.hidden = !stats.hidden;
     event.currentTarget.setAttribute('aria-expanded', String(!stats.hidden));
@@ -63,7 +69,7 @@ function controls() {
     movement.release();
     photo = true;
     setNavigationEnabled(false);
-    invalidate();
+    restart();
     capture.hidden = false;
     stats.hidden = true;
     find('#stats').setAttribute('aria-expanded', 'false');
@@ -77,7 +83,7 @@ function controls() {
     capture.hidden = download.hidden = changed = true;
     photo = false;
     setNavigationEnabled(true);
-    invalidate();
+    restart();
     find('#photo').focus();
   };
 }
@@ -112,7 +118,14 @@ function frame(now) {
   if (stopped || document.hidden) return;
   try {
     const ms = previous === undefined ? 0 : now - previous;
-    if (!photo) movement.step(Math.min(ms / 1000, 0.1));
+    if (!photo && ms > 0) movement.step(Math.min(ms / 1000, 0.1));
+    if (done && !changed) {
+      // Start the input clock without replacing the settled film. If the next
+      // step is blocked or the input was released, go straight back to idle.
+      previous = ms === 0 ? now : undefined;
+      if (ms === 0) wake();
+      return;
+    }
     const mode = photo ? 'photo' : find('#quality').value;
     const mobile = matchMedia('(pointer:coarse)').matches || innerWidth < 700;
     const size = resolution(
@@ -145,13 +158,14 @@ function frame(now) {
       status.hidden = true;
       setNavigationEnabled(true);
     }
-    const done = samples >= (photo ? photoSamples : 16);
+    done = samples >= (photo ? photoSamples : 16);
     const gpu = scene.timer?.ms;
     stats.textContent = [
       done ? 'Converged · idle' : timing,
       `${canvas.width} × ${canvas.height} · ${Math.round((100 * canvas.width) / (canvas.clientWidth * devicePixelRatio))}%`,
       `History ${samples} · WebGPU`,
       `WASM · ${scene.triangles} triangles`,
+      scene.motionFrames ? `Reprojection · frame ${scene.motionFrames}` : 'Stationary sampling',
       `GI ${view.gi === 1 ? 'off' : scene.gi.bounces + ' bounces · 64 rays'}`,
       `Last GI batch ${scene.timer?.giMs?.toFixed(2) ?? '—'} ms`,
       `Probe updates ${scene.builds}`,
@@ -177,14 +191,14 @@ function frame(now) {
 async function start() {
   scene = await renderer(canvas, fail);
   if (stopped) return;
-  movement = navigation(canvas, stick, view, invalidate, () => !photo && !stopped);
+  movement = navigation(canvas, stick, view, wake, invalidate, () => !photo && !stopped, restart);
   controls();
   window.addEventListener('resize', () => {
-    if (!photo) invalidate();
+    if (!photo) restart();
   });
   document.addEventListener('visibilitychange', () => {
     previous = undefined;
-    if (!document.hidden && (!photo || download.hidden)) invalidate();
+    if (!document.hidden && (!photo || download.hidden)) restart();
   });
   invalidate();
 }

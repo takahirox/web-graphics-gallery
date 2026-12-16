@@ -153,6 +153,58 @@ async function checkFocus(page, name, touch) {
   await canvasFocus(page, false);
 }
 
+async function watchIdleWake(page, event) {
+  await page.evaluate((event) => {
+    const panel = document.querySelector('#diagnostics');
+    const canvas = document.querySelector('canvas');
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    ctx.canvas.width = canvas.width;
+    ctx.canvas.height = canvas.height;
+    function read() {
+      ctx.drawImage(canvas, 0, 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const settled = read();
+    // Run after the app's callback even when it leaves the canvas untouched.
+    window.wakeFrames = [];
+    window.addEventListener(event, () => {
+      function capture() {
+        const pixels = read();
+        window.wakeFrames.push({
+          same: pixels.every((v, i) => v === settled[i]),
+          stats: panel.textContent,
+        });
+        if (window.wakeFrames.length < 2) requestAnimationFrame(capture);
+      }
+      requestAnimationFrame(capture);
+    }, { once: true });
+  }, event);
+}
+
+async function checkWakeFrames(page) {
+  await page.waitForFunction(() => window.wakeFrames.length === 2);
+  const [wake, move] = await page.evaluate(() => window.wakeFrames);
+  assert.match(wake.stats, /History 16 ·/);
+  assert.ok(wake.same, 'idle wake changed the settled image');
+  assert.match(move.stats, /Reprojection · frame 1\n/);
+  assert.ok(!move.same, 'first step did not update the image');
+  return { wake, move };
+}
+
+async function checkIdleWake(page, touch) {
+  await watchIdleWake(page, touch ? 'pointerdown' : 'keydown');
+  if (touch) {
+    const box = await page.locator('#stick').boundingBox();
+    await touch('touchStart', [{ x: box.x + box.width / 2, y: box.y + box.height / 2 - 40, id: 1 }]);
+  } else await page.keyboard.down('w');
+  const { wake, move } = await checkWakeFrames(page);
+  if (touch) await touch('touchEnd', []);
+  else await page.keyboard.up('w');
+  assert.match(wake.stats, /Eye 0\.00 1\.85 10\.50/);
+  assert.doesNotMatch(move.stats, /Eye 0\.00 1\.85 10\.50/);
+  return { wake, move };
+}
+
 async function exercise(mobile) {
   const name = mobile ? 'mobile' : 'desktop';
   const viewport = mobile ? { width: 390, height: 844 } : { width: 1060, height: 720 };
@@ -216,9 +268,11 @@ async function exercise(mobile) {
   await page.locator('#stats').click();
   await page.evaluate(() => {
     window.resets = 0;
+    window.reprojected = 0;
     const panel = document.querySelector('#diagnostics');
     new MutationObserver(() => {
       if (panel.textContent.includes('History 1 ·')) window.resets++;
+      if (panel.textContent.includes('Reprojection')) window.reprojected++;
     }).observe(panel, { childList: true });
   });
   async function settled(n = 4) {
@@ -226,6 +280,29 @@ async function exercise(mobile) {
       const text = document.querySelector('#diagnostics').textContent;
       return text.includes('idle') && Number(text.match(/History (\d+)/)?.[1]) >= n;
     }, n);
+  }
+  async function poolEdge() {
+    await page.waitForFunction(() =>
+      document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
+    );
+    await settled(16);
+    const edge = await position();
+    assert.ok(edge[2] >= 6.8 && edge[3] === 0);
+    return edge;
+  }
+  async function checkReversal(edge, event, releaseForward) {
+    // Let the opposing inputs cancel and the input clock stop before releasing forward.
+    await page.keyboard.down('s');
+    await page.evaluate(async () => {
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    });
+    assert.deepEqual(await position(), edge);
+    await watchIdleWake(page, event);
+    await releaseForward();
+    const reversal = await checkWakeFrames(page);
+    const z = Number(reversal.move.stats.match(/Eye 0\.00 1\.85 (\S+)/)[1]);
+    assert.ok(z > edge[2], `held S did not move backward after ${event}`);
+    return reversal;
   }
   await settled();
   run.auto = await stats.innerText();
@@ -242,6 +319,75 @@ async function exercise(mobile) {
   assert.equal(mutations, 0);
   assert.match(run.auto, /WebGPU\nWASM · \d+ triangles/);
   await shot(page, name + '-auto');
+  async function touchWalk() {
+    const box = await page.locator('#stick').boundingBox();
+    const stick = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
+    await touch('touchStart', [stick, { x: 270, y: 390, id: 2 }]);
+    await touch('touchMove', [
+      { ...stick, y: stick.y - 40 },
+      { x: 140, y: 440, id: 2 },
+    ]);
+    await page.waitForFunction(
+      () => !document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
+    );
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    await touch('touchCancel', []);
+  }
+  // Time real Auto draws, including changes of internal size. A held key
+  // supplies a continuous path independent of pointer event coalescing.
+  if (mobile) await touchWalk();
+  else {
+    await page.mouse.move(220, 325);
+    await page.mouse.down();
+    await page.mouse.move(270, 335, { steps: 5 });
+    await page.mouse.up();
+  }
+  await settled();
+  await page.evaluate(() => {
+    window.autoFrames = [];
+    const canvas = document.querySelector('canvas');
+    const panel = document.querySelector('#diagnostics');
+    const observer = new MutationObserver(() => {
+      window.autoFrames.push({
+        ms: performance.now(),
+        size: [canvas.width, canvas.height],
+        moving: panel.textContent.includes('Reprojection'),
+        first: panel.textContent.includes('History 1 ·'),
+      });
+      if (window.autoFrames.length === 37) observer.disconnect();
+    });
+    observer.observe(panel, { childList: true });
+  });
+  await page.keyboard.down('ArrowRight');
+  await page.waitForFunction(() => window.autoFrames.length === 37);
+  await page.keyboard.up('ArrowRight');
+  const frames = await page.evaluate(() => window.autoFrames);
+  await writeFile(out + '/' + name + '-auto.json', JSON.stringify(frames));
+  const times = frames
+    .slice(7)
+    .map((f, i) => f.ms - frames[i + 6].ms)
+    .sort((a, b) => a - b);
+  run.activeAuto = {
+    median: (times[14] + times[15]) / 2,
+    p90: times[26],
+    p95: times[28],
+    sizes: [...new Set(frames.map((f) => f.size.join('x')))],
+  };
+  if (!process.env.BASELINE) assert.ok(frames.some((f) => f.moving));
+  for (let i = 1; i < frames.length; i++)
+    if (frames[i].size.join() !== frames[i - 1].size.join())
+      assert.ok(frames[i].first && !frames[i].moving, 'Auto kept mismatched history');
+  await page.locator('#reset').click();
+  await page.waitForFunction(() =>
+    document.querySelector('#diagnostics').textContent.includes('Yaw 0.00 · Pitch 0.11'),
+  );
+  await settled();
+  assert.deepEqual(await position(), run.start);
+  await page.evaluate(() => {
+    window.reprojected = 0;
+  });
   for (const mode of ['low', 'standard', 'high']) {
     await page.selectOption('#quality', mode);
     const size = resolution(viewport.width, viewport.height, deviceScaleFactor, mobile, mode);
@@ -259,6 +405,12 @@ async function exercise(mobile) {
   assert.match(run.high, /GI 4 bounces · 64 rays/);
   const builds = (text) => Number(text.match(/Probe updates (\d+)/)[1]);
   assert.equal(builds(run.high), mobile ? 3 : 5);
+  if (!process.env.BASELINE) {
+    run.navigation = await checkIdleWake(page, touch);
+    await page.locator('#reset').click();
+    await settled(16);
+    assert.deepEqual(await position(), run.start);
+  }
   await shot(page, name + '-high');
   await page.locator('#stats').click();
   const initial = await pixels(page, await shot(page, name + '-initial'));
@@ -283,23 +435,7 @@ async function exercise(mobile) {
   }
   if (mobile) {
     assert.match(run.high, /GPU timing unavailable/);
-    await change(
-      async () => {
-        const box = await page.locator('#stick').boundingBox();
-        const stick = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
-        await touch('touchStart', [stick, { x: 270, y: 390, id: 2 }]);
-        await touch('touchMove', [
-          { ...stick, y: stick.y - 40 },
-          { x: 140, y: 440, id: 2 },
-        ]);
-        await page.waitForFunction(
-          () => !document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
-        );
-        await touch('touchCancel', []);
-      },
-      'touch',
-      initial,
-    );
+    await change(touchWalk, 'touch', initial);
     run.touch = await position();
     assert.ok(run.touch[2] < 10.5 && run.touch[3] < -0.5 && run.touch[4] < 0);
     assert.equal(await page.evaluate(() => scrollY), 0);
@@ -315,13 +451,13 @@ async function exercise(mobile) {
     const moved = await change(
       async () => {
         await page.keyboard.down('w');
-        await page.waitForFunction(() =>
-          document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 6.8'),
-        );
-        await page.keyboard.up('w');
-        run.edge = await position();
-        assert.ok(run.edge[2] >= 6.8 && run.edge[3] === 0);
-        await page.keyboard.down('s');
+        run.edge = await poolEdge();
+        if (process.env.BASELINE) {
+          await page.keyboard.up('w');
+          await page.keyboard.down('s');
+        } else {
+          run.reversal = await checkReversal(run.edge, 'keyup', () => page.keyboard.up('w'));
+        }
         await page.waitForFunction(() =>
           document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 9.'),
         );
@@ -418,6 +554,24 @@ async function exercise(mobile) {
     await page.waitForFunction(() => document.querySelector('canvas').width === 640);
     await settled();
     assert.ok(await fits());
+  }
+  if (!process.env.BASELINE) {
+    assert.ok(await page.evaluate(() => window.reprojected > 0));
+    await page.locator('canvas').focus();
+    const box = await page.locator('#stick').boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2 - 40;
+    for (const event of touch ? ['pointerup', 'pointercancel'] : ['pointerup']) {
+      if (touch) await touch('touchStart', [{ x, y, id: 1 }]);
+      else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+      }
+      const edge = await poolEdge();
+      run[event] = await checkReversal(edge, event, () =>
+        touch ? touch(event === 'pointerup' ? 'touchEnd' : 'touchCancel', []) : page.mouse.up(),
+      );
+      await page.keyboard.up('s');
+    }
   }
   if (mobile) await back.tap();
   else await back.press('Enter');
