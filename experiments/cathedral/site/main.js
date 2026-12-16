@@ -36,6 +36,11 @@ function invalidate() {
   wake();
 }
 
+function restart() {
+  scene.resetHistory();
+  invalidate();
+}
+
 function controls() {
   for (const id of ['sun', 'dispersion']) {
     const input = find('#' + id);
@@ -48,7 +53,7 @@ function controls() {
     };
     input.oninput();
   }
-  find('#quality').onchange = invalidate;
+  find('#quality').onchange = restart;
   find('#stats').onclick = (event) => {
     stats.hidden = !stats.hidden;
     event.currentTarget.setAttribute('aria-expanded', String(!stats.hidden));
@@ -56,7 +61,7 @@ function controls() {
   find('#photo').onclick = () => {
     movement.release();
     stick.hidden = photo = true;
-    invalidate();
+    restart();
     capture.hidden = false;
     tools.hidden = footer.hidden = stats.hidden = true;
     find('#stats').setAttribute('aria-expanded', 'false');
@@ -69,7 +74,7 @@ function controls() {
     if (!download.hidden) URL.revokeObjectURL(download.href);
     capture.hidden = download.hidden = changed = true;
     stick.hidden = photo = tools.hidden = footer.hidden = false;
-    invalidate();
+    restart();
     find('#photo').focus();
   };
 }
@@ -144,6 +149,7 @@ function frame(now) {
       `${canvas.width} × ${canvas.height} · ${Math.round((100 * canvas.width) / (canvas.clientWidth * devicePixelRatio))}%`,
       `History ${samples} · WebGPU`,
       `WASM · ${scene.triangles} triangles`,
+      scene.motionFrames ? `Reprojection · frame ${scene.motionFrames}` : 'Stationary sampling',
       `GI ${view.gi === 1 ? 'off' : scene.gi.bounces + ' bounces · 64 rays'}`,
       `Last GI batch ${scene.timer?.giMs?.toFixed(2) ?? '—'} ms`,
       `Probe updates ${scene.builds}`,
@@ -169,14 +175,14 @@ function frame(now) {
 async function start() {
   scene = await renderer(canvas, fail);
   if (stopped) return;
-  movement = navigation(canvas, stick, view, invalidate, () => !photo && !stopped);
+  movement = navigation(canvas, stick, view, invalidate, () => !photo && !stopped, restart);
   controls();
   window.addEventListener('resize', () => {
-    if (!photo) invalidate();
+    if (!photo) restart();
   });
   document.addEventListener('visibilitychange', () => {
     previous = undefined;
-    if (!document.hidden && (!photo || download.hidden)) invalidate();
+    if (!document.hidden && (!photo || download.hidden)) restart();
   });
   invalidate();
 }

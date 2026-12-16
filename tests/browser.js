@@ -107,9 +107,11 @@ async function exercise(mobile) {
   await page.locator('#stats').click();
   await page.evaluate(() => {
     window.resets = 0;
+    window.reprojected = 0;
     const panel = document.querySelector('#diagnostics');
     new MutationObserver(() => {
       if (panel.textContent.includes('History 1 ·')) window.resets++;
+      if (panel.textContent.includes('Reprojection')) window.reprojected++;
     }).observe(panel, { childList: true });
   });
   async function settled(n = 4) {
@@ -133,6 +135,79 @@ async function exercise(mobile) {
   assert.equal(mutations, 0);
   assert.match(run.auto, /WebGPU\nWASM · \d+ triangles/);
   await shot(page, name + '-auto');
+  async function touchWalk() {
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, touchPoints) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const box = await page.locator('#stick').boundingBox();
+    const stick = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
+    await touch('touchStart', [stick, { x: 270, y: 390, id: 2 }]);
+    await touch('touchMove', [
+      { ...stick, y: stick.y - 40 },
+      { x: 140, y: 440, id: 2 },
+    ]);
+    await page.waitForFunction(
+      () => !document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
+    );
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    await touch('touchCancel', []);
+    await cdp.detach();
+  }
+  // Time real Auto draws, including changes of internal size. A held key
+  // supplies a continuous path independent of pointer event coalescing.
+  if (mobile) await touchWalk();
+  else {
+    await page.mouse.move(220, 325);
+    await page.mouse.down();
+    await page.mouse.move(270, 335, { steps: 5 });
+    await page.mouse.up();
+  }
+  await settled();
+  await page.evaluate(() => {
+    window.autoFrames = [];
+    const canvas = document.querySelector('canvas');
+    const panel = document.querySelector('#diagnostics');
+    const observer = new MutationObserver(() => {
+      window.autoFrames.push({
+        ms: performance.now(),
+        size: [canvas.width, canvas.height],
+        moving: panel.textContent.includes('Reprojection'),
+        first: panel.textContent.includes('History 1 ·'),
+      });
+      if (window.autoFrames.length === 37) observer.disconnect();
+    });
+    observer.observe(panel, { childList: true });
+  });
+  await page.keyboard.down('ArrowRight');
+  await page.waitForFunction(() => window.autoFrames.length === 37);
+  await page.keyboard.up('ArrowRight');
+  const frames = await page.evaluate(() => window.autoFrames);
+  await writeFile(out + '/' + name + '-auto.json', JSON.stringify(frames));
+  const times = frames
+    .slice(7)
+    .map((f, i) => f.ms - frames[i + 6].ms)
+    .sort((a, b) => a - b);
+  run.activeAuto = {
+    median: (times[14] + times[15]) / 2,
+    p90: times[26],
+    p95: times[28],
+    sizes: [...new Set(frames.map((f) => f.size.join('x')))],
+  };
+  if (!process.env.BASELINE) assert.ok(frames.some((f) => f.moving));
+  for (let i = 1; i < frames.length; i++)
+    if (frames[i].size.join() !== frames[i - 1].size.join())
+      assert.ok(frames[i].first && !frames[i].moving, 'Auto kept mismatched history');
+  await page.locator('#reset').click();
+  await page.waitForFunction(() =>
+    document.querySelector('#diagnostics').textContent.includes('Yaw 0.00 · Pitch 0.11'),
+  );
+  await settled();
+  assert.deepEqual(await position(), run.start);
+  await page.evaluate(() => {
+    window.reprojected = 0;
+  });
   for (const mode of ['low', 'standard', 'high']) {
     await page.selectOption('#quality', mode);
     const size = resolution(viewport.width, viewport.height, deviceScaleFactor, mobile, mode);
@@ -174,26 +249,7 @@ async function exercise(mobile) {
   }
   if (mobile) {
     assert.match(run.high, /GPU timing unavailable/);
-    const cdp = await page.context().newCDPSession(page);
-    const touch = (type, touchPoints) =>
-      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
-    await change(
-      async () => {
-        const box = await page.locator('#stick').boundingBox();
-        const stick = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
-        await touch('touchStart', [stick, { x: 270, y: 390, id: 2 }]);
-        await touch('touchMove', [
-          { ...stick, y: stick.y - 40 },
-          { x: 140, y: 440, id: 2 },
-        ]);
-        await page.waitForFunction(
-          () => !document.querySelector('#diagnostics').textContent.includes('Eye 0.00 1.85 10.50'),
-        );
-        await touch('touchCancel', []);
-      },
-      'touch',
-      initial,
-    );
+    await change(touchWalk, 'touch', initial);
     run.touch = await position();
     assert.ok(run.touch[2] < 10.5 && run.touch[3] < -0.5 && run.touch[4] < 0);
     assert.equal(await page.evaluate(() => scrollY), 0);
@@ -293,6 +349,7 @@ async function exercise(mobile) {
     await settled();
     assert.ok(await fits());
   }
+  if (!process.env.BASELINE) assert.ok(await page.evaluate(() => window.reprojected > 0));
   const back = page.getByRole('link', { name: 'Gallery' });
   if (mobile) await back.tap();
   else await back.press('Enter');

@@ -30,7 +30,7 @@ export function walk(view, side, forward, seconds) {
   return view.eye[0] !== x || view.eye[2] !== z;
 }
 
-export function navigation(canvas, stick, view, invalidate, enabled) {
+export function navigation(canvas, stick, view, invalidate, enabled, restart) {
   const keys = new Set();
   let drag,
     finger,
@@ -45,7 +45,7 @@ export function navigation(canvas, stick, view, invalidate, enabled) {
   function restore() {
     release();
     reset(view);
-    invalidate();
+    restart();
   }
   function turn(yaw, pitch) {
     view.yaw += yaw;
