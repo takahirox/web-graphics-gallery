@@ -159,9 +159,14 @@ or preset, photo transitions and lighting updates also discard it.
 Pointer updates can arrive less often than draws. After a small camera
 step, the next two unchanged draws keep reprojection and the moving
 reflection filter active. They hold the Halton phase and reduce the
-jitter offset to half, then zero. A new step advances the phase. A third
-unchanged draw starts a separate 16-sample linear exposure. Photo mode
-resets history immediately. The [motion study](../../docs/cathedral/motion.md)
+jitter offset to half, then zero. The renderer saves that centered
+display in a GPU texture. A third unchanged draw starts a separate
+16-sample linear exposure. The film pass fades from the saved display
+to the tone-mapped exposure with a smoothstep over the sample count.
+This limits the influence of early bright samples. The fade never
+enters HDR history and ends at sample 16. Moving again or resetting
+history cancels it immediately, including on entry to photo mode.
+The [motion study](../../docs/cathedral/motion.md)
 covers costs, validation and residual aliasing.
 
 ## Walking and diagnostics

@@ -115,6 +115,37 @@ last pose. Each final crop matched its fresh reference pixel for pixel.
 | ![Original intermittent brass](motion/base-brass-intermittent.png) | ![Filtered intermittent brass](motion/brass-intermittent.png) |
 | ![Original intermittent flutes](motion/base-flutes-intermittent.png) | ![Filtered intermittent flutes](motion/flutes-intermittent.png) |
 
+### Slow drag and stop
+
+Keeping the same 0.004 radian step but drawing six times per pose
+exposed a flash on draw four. At `aa99d79`, the first stationary
+sample replaced the filtered image in one draw. Across twelve poses
+the bright pixel count jumped from 4 to 39 on brass and from 15 to
+111 on flutes. The renderer now fades in the independent exposure
+over the last centered view. On draws three and four the counts held
+at 4 and 15 respectively. Main had zero on both fourth draws.
+
+The SwiftShader comparison below uses 72 frames per crop at 480 × 270.
+Same-pose change covers the 60 transitions within poses. After draw
+six at the last pose, the test also checks every draw until sample 16.
+The last column gives the largest mean brightness change between
+consecutive frames during that final stretch.
+
+| Crop on main → filtered | Fluctuation | Same-pose change | Bright outliers | Settled contrast | Peak change after draw six |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Brass](motion/base-brass-slow.png) | 3.19 → 1.29 | 2.44 → 0.47 | 58 → 23 | 19.74 → 19.67 | 1.86 → 0.78 |
+| [Flutes](motion/base-flutes-slow.png) | 5.10 → 1.76 | 3.89 → 0.55 | 169 → 88 | 19.08 → 18.87 | 2.08 → 1.05 |
+
+The strips show draws three through six of the last pose and the
+settled result. The last crop in each strip matched a fresh exposure
+pixel for pixel. Some bright flecks from the moving image persist
+for several draws as the stationary detail comes in.
+
+| Before the fade at aa99d79 | With the fade |
+| --- | --- |
+| ![Brass flash](motion/review-brass-slow.png) | ![Brass settling](motion/brass-slow.png) |
+| ![Flute flash](motion/review-flutes-slow.png) | ![Flutes settling](motion/flutes-slow.png) |
+
 ## Design references
 
 - [Yang, Liu and Salvi](https://research.nvidia.com/labs/rtr/publication/yang2020survey/)
@@ -181,6 +212,13 @@ That adds about 0.49 MiB at 480 × 270, 1.98 MiB at 960 × 540 and
 add 256 bytes before alignment. Resize destroys the old targets.
 History validation runs inside the existing film pass without new
 readbacks. Only the tests copy HDR pixels to the CPU.
+
+The stop transition adds a four-byte display texture on the second
+unchanged draw after motion. It costs another 0.49 MiB at 480 × 270
+or 8.01 MiB at the desktop cap. Each stop copies the centered canvas
+once on the GPU. The film pass reads it for stationary samples 1–15.
+Resize releases it and a fresh photo exposure needs no copy. The timing
+tables above predate this display change.
 
 The warm center reached 16 samples in 234.7 ms before and 249.5 ms
 afterward. Cold detail at 480 wide took 1192 and 1685 ms including the
