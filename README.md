@@ -44,6 +44,7 @@ multi-bounce radiosity solution. A build-time ray pass records which surfaces
 can see one another. WebGPU updates their light as the sun or prism changes.
 The initial load includes a roughly 5 MB visibility graph.
 
+Tab to the scene to highlight its keyboard instructions.
 Walk with **WASD** and drag or hold the arrow keys to look around.
 On touchscreens move the left stick and drag anywhere on the scene to look.
 Walk sideways before reaching the pool to enter either aisle. Press **R** or
@@ -81,7 +82,10 @@ approximations, data format and performance limits.
 Playwright Chromium with the SwiftShader WebGPU adapter against a temporary loopback server.
 The partition and cathedral tests read back HDR lighting and save fixed-exposure
 comparisons in `evidence/transport/`.
-The suite exercises both desktop and emulated touch viewports. Inspect
+The suite exercises both desktop and emulated touch viewports. It checks
+Tab and Shift+Tab order, control outlines and the canvas focus cue while
+switching between keyboard and pointer navigation. Compare the `*-keyboard.jpg`
+and `*-drag.jpg` captures to inspect the instructions and viewport edges. See
 `evidence/browser/` for screenshots and `results.json` for device context,
 camera states, pixel differences and buffer sizes. Tests fail on browser
 errors, HTTP errors or missing visible changes. These timings include browser

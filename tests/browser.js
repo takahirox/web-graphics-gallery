@@ -57,6 +57,97 @@ function difference(a, b) {
   return a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
 }
 
+async function checkFocus(page, name, touch) {
+  const canvas = page.getByLabel('Interactive view of The Light Cathedral');
+  assert.equal(await canvas.getAttribute('aria-describedby'), 'hint');
+  async function canvasFocus(keyboard) {
+    const state = await canvas.evaluate((c) => {
+      const hint = document.querySelector('#hint');
+      const style = getComputedStyle(c);
+      return {
+        focused: document.activeElement === c,
+        outline: style.outlineStyle,
+        border: style.borderStyle,
+        shadow: style.boxShadow,
+        cue: getComputedStyle(hint).outlineStyle,
+      };
+    });
+    assert.deepEqual(state, {
+      focused: true,
+      outline: 'none',
+      border: 'none',
+      shadow: 'none',
+      cue: keyboard ? 'solid' : 'none',
+    });
+    if (keyboard) assert.ok(await page.locator('#hint .keys').isVisible());
+  }
+
+  const controls = [
+    page.getByRole('link', { name: 'Gallery' }),
+    page.getByRole('button', { name: 'Reset view' }),
+    page.getByRole('button', { name: 'Diagnostics' }),
+    page.getByRole('button', { name: 'Take photo' }),
+    page.getByRole('slider', { name: 'Sun direction' }),
+    page.getByRole('slider', { name: 'Dispersion' }),
+    page.getByRole('combobox', { name: 'Quality' }),
+  ];
+  await page.keyboard.press('Tab');
+  await canvasFocus(true);
+  await shot(page, name + '-keyboard');
+  async function tabTo(control, key) {
+    await page.keyboard.press(key);
+    assert.ok(
+      await control.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return (
+          el === document.activeElement &&
+          style.outlineStyle === 'solid' &&
+          parseFloat(style.outlineWidth) > 0
+        );
+      }),
+      `Expected visible focus on ${control} after ${key}`,
+    );
+  }
+  for (const control of controls) await tabTo(control, 'Tab');
+  for (const control of controls.slice(0, -1).reverse()) await tabTo(control, 'Shift+Tab');
+  await page.keyboard.press('Shift+Tab');
+  await canvasFocus(true);
+
+  // Leave the canvas focused across input changes. Chromium can retain
+  // :focus-visible even when the next interaction is a mouse or touch drag.
+  if (touch) await touch('touchStart', [{ x: 180, y: 350, id: 1 }]);
+  else {
+    await page.mouse.move(180, 350);
+    await page.mouse.down();
+  }
+  await canvasFocus(false);
+  if (touch) await touch('touchMove', [{ x: 280, y: 350, id: 1 }]);
+  else await page.mouse.move(280, 350);
+  await canvasFocus(false);
+  await shot(page, name + '-drag');
+  if (touch) await touch('touchEnd', []);
+  else await page.mouse.up();
+  await canvasFocus(false);
+  const waitForCamera = (text) =>
+    page.waitForFunction(
+      (text) => document.querySelector('#diagnostics').textContent.includes(text),
+      text,
+    );
+  await waitForCamera(touch ? 'Yaw 0.70' : 'Yaw 0.40');
+  await page.keyboard.down('ArrowLeft');
+  await waitForCamera('Yaw -');
+  await page.keyboard.up('ArrowLeft');
+  await canvasFocus(true);
+  await page.keyboard.down('a');
+  await waitForCamera('Eye -');
+  await page.keyboard.up('a');
+  await page.keyboard.press('r');
+  await waitForCamera('Yaw 0.00');
+  if (touch) await page.touchscreen.tap(180, 350);
+  else await page.mouse.click(180, 350);
+  await canvasFocus(false);
+}
+
 async function exercise(mobile) {
   const name = mobile ? 'mobile' : 'desktop';
   const viewport = mobile ? { width: 390, height: 844 } : { width: 1060, height: 720 };
@@ -88,9 +179,13 @@ async function exercise(mobile) {
   await page.waitForURL(url + 'cathedral/');
   await page.locator('#stats, #failure').filter({ visible: true }).first().waitFor();
   assert.ok(await page.locator('#failure').isHidden(), await page.locator('#failure').innerText());
-  assert.ok(await page.getByRole('slider', { name: 'Sun direction' }).isVisible());
-  assert.ok(await page.getByRole('slider', { name: 'Dispersion' }).isVisible());
   assert.ok(await fits());
+  let touch;
+  if (mobile) {
+    const cdp = await page.context().newCDPSession(page);
+    touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  }
+  await checkFocus(page, name, touch);
   run.gpu = await page.evaluate(async () => {
     const { info } = await navigator.gpu.requestAdapter();
     return [info.vendor, info.architecture];
@@ -174,9 +269,6 @@ async function exercise(mobile) {
   }
   if (mobile) {
     assert.match(run.high, /GPU timing unavailable/);
-    const cdp = await page.context().newCDPSession(page);
-    const touch = (type, touchPoints) =>
-      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
     await change(
       async () => {
         const box = await page.locator('#stick').boundingBox();
