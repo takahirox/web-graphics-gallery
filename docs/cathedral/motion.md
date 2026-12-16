@@ -85,6 +85,36 @@ lower average error. Water ripples, facet changes and jittered silhouettes
 still sparkle. The pool and prism deliberately reject transported color.
 This trades some flicker for protection against stale secondary images.
 
+### Intermittent drag
+
+At the same average turn speed, a one-pixel drag can advance yaw by
+0.004 radians on one draw and leave it unchanged on the next. Switching
+to an unfiltered first sample on every pause made highlights jump.
+The renderer now keeps the moving filter for two unchanged draws and
+eases jitter toward the pixel center. A full stop costs two extra draws
+before the independent 16-sample exposure begins. Gaps of three or more
+draws still enter stationary sampling.
+
+The SwiftShader rerun against `7818f32` used four warm-up pairs and
+twelve recorded pairs per crop at 480 × 270. Fluctuation covers all 23
+transitions. Same-pose change measures the mean absolute brightness
+difference within each pair. Both frames share a 16-sample reference.
+Outliers count all 24 frames. The regression requires a 30% reduction
+in each of these three metrics and at least 90% of settled contrast.
+
+| Crop | Fluctuation | Same-pose change | Bright outliers | Settled contrast |
+| --- | ---: | ---: | ---: | ---: |
+| Brass | 6.38 → 4.01 | 3.89 → 1.86 | 58 → 17 | 19.74 → 19.67 |
+| Flutes | 10.12 → 5.24 | 6.46 → 2.28 | 169 → 63 | 19.08 → 18.87 |
+
+These strips show both draws at poses 6 and 12, followed by the settled
+last pose. Each final crop matched its fresh reference pixel for pixel.
+
+| Main at 7818f32 | With pause handling |
+| --- | --- |
+| ![Original intermittent brass](motion/base-brass-intermittent.png) | ![Filtered intermittent brass](motion/brass-intermittent.png) |
+| ![Original intermittent flutes](motion/base-flutes-intermittent.png) | ![Filtered intermittent flutes](motion/flutes-intermittent.png) |
+
 ## Design references
 
 - [Yang, Liu and Salvi](https://research.nvidia.com/labs/rtr/publication/yang2020survey/)

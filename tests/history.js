@@ -96,6 +96,10 @@ try {
     check(reactive > 500 && reused > 5000, 'missing optics or no history contribution');
     camera.yaw += 0.01;
     draw(2);
+    check(draw(2, false) === 1, 'lost history between pointer updates');
+    camera.yaw += 0.004;
+    draw(3);
+    check(draw(3, false) === 1 && draw(3, false) === 1, 'lost history during a brief pause');
     check(draw(0, false) === 1, 'motion leaked into stationary exposure');
     for (let i = 2; i <= 16; i++) check(draw(0, false) === i, 'stalled convergence');
     const stop = await read();

@@ -156,8 +156,12 @@ mips filter slopes and roughness.
 A translation over 0.5 units or an angular step over 0.22 radians cuts
 history. Reset, visibility return, resize, changes of internal resolution
 or preset, photo transitions and lighting updates also discard it.
-The first still frame starts a separate 16-sample linear exposure, so a
-moving trail cannot enter a photo. The [motion study](../../docs/cathedral/motion.md)
+Pointer updates can arrive less often than draws. After a small camera
+step, the next two unchanged draws keep reprojection and the moving
+reflection filter active. They hold the Halton phase and reduce the
+jitter offset to half, then zero. A new step advances the phase. A third
+unchanged draw starts a separate 16-sample linear exposure. Photo mode
+resets history immediately. The [motion study](../../docs/cathedral/motion.md)
 covers costs, validation and residual aliasing.
 
 ## Walking and diagnostics
@@ -174,6 +178,6 @@ transport alone, or `?bounces=1` through `?bounces=8` for a fixed budget.
 The pulse button shows the iteration, history, capture count, optional GPU
 timings and pose. Completion means the selected finite budget has been
 reached. History counts stationary samples. The reprojection line counts
-consecutive moving frames eligible for history. After 16 stationary
+camera steps and holds its value during short pauses. After 16 stationary
 samples the renderer sleeps. Photo freezes motion and exports
 16 samples at 1.5 times base dimensions with a 4096-pixel edge limit.
