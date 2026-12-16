@@ -51,6 +51,10 @@ draws and accumulated samples for each 960 × 540 capture. It stops when
 `draw()` reports eight samples and fails if it cannot reach eight in 11 draws.
 The baseline and views with cached lighting took eight draws. The upgraded
 entrance and 0° focus views took 11 because the GI updates reset history.
+`STAGE=rebuild` runs only the moving timing and RAF tests. It writes
+`evidence/measurerebuild480/center.json` for the command above. It skips
+convergence, still capture and sun changes because every draw resets the
+lighting and image history. It cannot be combined with `STILLS`.
 Only the tests request a software adapter with browser flags.
 
 ## What the light transports
@@ -148,9 +152,15 @@ unmodified harness measured 29.6 ms on main. Another paired run under
 heavier load measured 45.5 and 68.9 ms respectively. Short software tests
 are sensitive to host load. At the same 480 × 270 resolution, an additional
 scissor comparison measured 16.95 ms with pool bounds versus 19.50 ms
-without, including 2.45 versus 2.75 ms in the mirror itself. Forcing
-invalidation on every frame cost 49.85 ms median. That stress case rebuilds
-the shadow, first gather and cube each frame and cannot converge.
+without, including 2.45 versus 2.75 ms in the mirror itself.
+
+The [forced rebuild run](gi/rebuild-480.json) at 480 × 270 measured
+42.15 ms median, 42.7 ms p90 and 43.0 ms p95 over 30 moving center frames
+after six warm-ups. The [cached run](gi/cached-480.json) immediately
+afterward measured 13.40 ms median on the same path. Forced invalidation
+rebuilds the shadow map and reflection cube and restarts GI every frame.
+The benchmark checks that each warm-up and timed draw adds one cube
+capture and ends at one gather.
 
 | Center at 960 × 540 | Main | Current |
 | --- | ---: | ---: |
