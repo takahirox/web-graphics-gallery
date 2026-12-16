@@ -194,6 +194,11 @@ energy and camera-independent field checks.
 
 Use the [pinned setup](../../README.md#build-and-run). Run these commands
 from the checkout root. The archived build gets its own WASM and graph.
+The measurements above used `86916be`. For a fresh comparison use
+`7818f32`, which adds the focus behavior expected by the current browser
+tests. Both revisions have identical shaders, renderer, scene generation
+and quality settings. The new focus tests exercise navigation before the
+Auto run, so repeat both sides when comparing Auto timings.
 Both versions use the current Playwright drivers. The browser and motion
 tests serve the working directory's dist folder. The fixed-size benchmark
 can intercept the archived assets using BASELINE.
@@ -206,7 +211,7 @@ npm test
 npm run motion
 root=$PWD
 base=$(mktemp -d)
-git archive 86916be6bae7b168e01d5de9c997b889cb9e003e | tar -x -C "$base"
+git archive 7818f32f748f54aa54f69ccf9f7815f4950034c1 | tar -x -C "$base"
 (
   cd "$base"
   npm run build
