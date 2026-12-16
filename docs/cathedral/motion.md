@@ -248,6 +248,15 @@ a 1590 × 1080 PNG, resumed, hid the document and resized. Touch look and
 stick input changed the image together. All presets and failure screens
 passed without unexpected console, asset or WebGPU errors.
 
+The browser suite also reads the High canvas before and during the first
+two animation callbacks after pressing W or engaging the touch stick from
+idle. At `0445e84` both inputs restarted stationary sampling at one before
+the camera moved. With the fix, the zero-time callback kept all 16 samples
+and every canvas byte matched the settled image. The next callback moved
+forward and reported reprojection frame 1. This passed on Chromium
+SwiftShader at 1060 × 720 and 585 × 1266 internal pixels, and in separate
+keyboard and touch checks at 480 × 270 and 390 × 844 respectively.
+
 The [linear HDR test](../../tests/history.js) changes the previous exposure
 from one to sixteen samples before the same translation. At 320 × 180,
 42,916 opaque pixels changed with the prior frame. All 13,505 tag-zero

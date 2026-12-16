@@ -21,6 +21,7 @@ const debug = new URLSearchParams(location.search);
 const view = { gi: { off: 1, indirect: 2 }[debug.get('gi')] || 0 };
 const stick = find('#stick');
 let pending = false,
+  done = false,
   scene,
   movement,
   previous;
@@ -117,7 +118,14 @@ function frame(now) {
   if (stopped || document.hidden) return;
   try {
     const ms = previous === undefined ? 0 : now - previous;
-    if (!photo) movement.step(Math.min(ms / 1000, 0.1));
+    if (!photo && ms > 0) movement.step(Math.min(ms / 1000, 0.1));
+    if (done && !changed) {
+      // Start the input clock without replacing the settled film. If the next
+      // step is blocked or the input was released, go straight back to idle.
+      previous = ms === 0 ? now : undefined;
+      if (ms === 0) wake();
+      return;
+    }
     const mode = photo ? 'photo' : find('#quality').value;
     const mobile = matchMedia('(pointer:coarse)').matches || innerWidth < 700;
     const size = resolution(
@@ -150,7 +158,7 @@ function frame(now) {
       status.hidden = true;
       setNavigationEnabled(true);
     }
-    const done = samples >= (photo ? photoSamples : 16);
+    done = samples >= (photo ? photoSamples : 16);
     const gpu = scene.timer?.ms;
     stats.textContent = [
       done ? 'Converged · idle' : timing,
@@ -183,7 +191,7 @@ function frame(now) {
 async function start() {
   scene = await renderer(canvas, fail);
   if (stopped) return;
-  movement = navigation(canvas, stick, view, invalidate, () => !photo && !stopped, restart);
+  movement = navigation(canvas, stick, view, wake, invalidate, () => !photo && !stopped, restart);
   controls();
   window.addEventListener('resize', () => {
     if (!photo) restart();
