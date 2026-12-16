@@ -36,6 +36,12 @@ function invalidate() {
   wake();
 }
 
+function setNavigationEnabled(enabled) {
+  // The footer contains the canvas's keyboard focus indicator.
+  canvas.inert = !enabled;
+  stick.hidden = tools.hidden = footer.hidden = !enabled;
+}
+
 function controls() {
   for (const id of ['sun', 'dispersion']) {
     const input = find('#' + id);
@@ -55,10 +61,11 @@ function controls() {
   };
   find('#photo').onclick = () => {
     movement.release();
-    stick.hidden = photo = true;
+    photo = true;
+    setNavigationEnabled(false);
     invalidate();
     capture.hidden = false;
-    tools.hidden = footer.hidden = stats.hidden = true;
+    stats.hidden = true;
     find('#stats').setAttribute('aria-expanded', 'false');
     progress.textContent = 'Starting photo…';
     find('#cancel').textContent = 'Cancel';
@@ -68,7 +75,8 @@ function controls() {
     captureId++;
     if (!download.hidden) URL.revokeObjectURL(download.href);
     capture.hidden = download.hidden = changed = true;
-    stick.hidden = photo = tools.hidden = footer.hidden = false;
+    photo = false;
+    setNavigationEnabled(true);
     invalidate();
     find('#photo').focus();
   };
@@ -89,9 +97,9 @@ function exportPhoto() {
 
 function fail(error) {
   stopped = true;
-  stick.hidden = true;
+  setNavigationEnabled(false);
   canvas.hidden = true;
-  status.hidden = footer.hidden = tools.hidden = stats.hidden = capture.hidden = true;
+  status.hidden = stats.hidden = capture.hidden = true;
   find('#failure p').textContent = error.message;
   find('#failure').hidden = false;
 }
@@ -135,7 +143,7 @@ function frame(now) {
     changed = false;
     if (!status.hidden) {
       status.hidden = true;
-      stick.hidden = tools.hidden = footer.hidden = false;
+      setNavigationEnabled(true);
     }
     const done = samples >= (photo ? photoSamples : 16);
     const gpu = scene.timer?.ms;
