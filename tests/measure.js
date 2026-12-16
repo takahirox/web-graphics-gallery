@@ -5,6 +5,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 
 const width = Number(process.env.WIDTH || 480);
 if (![480, 960].includes(width)) throw Error('Use WIDTH=480 or 960');
+const rebuild = process.env.STAGE === 'rebuild';
+if (rebuild && process.env.STILLS) throw Error('Forced rebuilds cannot accumulate still samples');
 const out =
   'evidence/' + (process.env.PREFIX || '') + 'measure' + (process.env.STAGE || '') + width;
 await mkdir(out, { recursive: true });
@@ -70,7 +72,7 @@ try {
     ? process.argv.slice(2)
     : ['center', 'offset', 'aisle', 'reverse', 'sun', 'detail', 'pool', 'entrance', 'far', 'vault']) {
     const result = await page.evaluate(
-      async ([name, width, still]) => {
+      async ([name, width, still, rebuild]) => {
         function view(i) {
           const x = (name === 'offset' ? 3 : 0) + 0.25 * Math.sin(i * 0.3);
           const views = {
@@ -113,7 +115,8 @@ try {
         }
         const convergence = [];
         const size = [width, (width * 9) / 16];
-        for (let i = 0; i < 19; i++) {
+        // Forced invalidation has no stationary convergence or settled lighting.
+        for (let i = 0; !rebuild && i < 19; i++) {
           const start = performance.now();
           const n = scene.draw(size, view(0), i === 0, true);
           await scene.queue.onSubmittedWorkDone();
@@ -124,6 +127,7 @@ try {
         }
         const times = [],
           passes = [];
+        const initialBuilds = scene.builds;
         for (let i = 0; i < 36; i++) {
           const camera = view(i);
           const start = performance.now();
@@ -131,6 +135,8 @@ try {
           await scene.queue.onSubmittedWorkDone();
           const elapsed = performance.now() - start;
           await scene.timer?.pending;
+          if (rebuild && (scene.builds !== initialBuilds + i + 1 || scene.gi.bounces !== 1))
+            throw Error(`${name}: expected a fresh cube and first GI gather on every draw`);
           if (i >= 6) {
             times.push(elapsed);
             if (scene.timer?.ms) passes.push(scene.timer.ms);
@@ -159,6 +165,10 @@ try {
         }
         await scene.queue.onSubmittedWorkDone();
         summary.rafFps = 30000 / (ticks[36] - ticks[6]);
+        if (rebuild) {
+          summary.stage = 'rebuild';
+          return { summary, times, passes, ticks };
+        }
         summary.settleMs = convergence.reduce((a, b) => a + b.ms, 0);
         summary.firstMs = convergence[0].ms;
         const start = performance.now();
@@ -179,13 +189,14 @@ try {
         }
         return { summary, times, passes, image, changes, convergence, ticks };
       },
-      [name, width, !!process.env.STILLS],
+      [name, width, !!process.env.STILLS, rebuild],
     );
     if (errors.length) throw Error(errors.join('\n'));
     result.summary.loadMs = loadMs;
     console.log(result.summary);
     const { image, ...data } = result;
-    await writeFile(out + '/' + name + '.jpg', Buffer.from(image.split(',')[1], 'base64'));
+    if (!rebuild)
+      await writeFile(out + '/' + name + '.jpg', Buffer.from(image.split(',')[1], 'base64'));
     await writeFile(out + '/' + name + '.json', JSON.stringify(data, null, 2));
   }
 } finally {
