@@ -314,13 +314,30 @@ async function autoCadence() {
       now += (frames * 1000) / hz;
       return info.steps - start;
     }
+    // An idle camera redraw must not make Auto downscale at frame 30.
+    await advance(20, 60);
+    const pause = document.querySelector('#pause');
+    pause.click();
+    await advance(1, 60);
+    const pausedFrames = info.frames;
+    now += 10_000;
+    const canvas = document.querySelector('canvas');
+    canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await advance(1, 60);
+    const redraws = info.frames - pausedFrames;
+    pause.click();
+    await advance(10, 60);
+    const resumed = info.width;
+
     await advance(30, 25);
     const reduced = info.width;
     const steps60 = await advance(60, 60);
     const steps120 = await advance(120, 120);
-    return { initial, reduced, queued, steps60, steps120 };
+    return { initial, redraws, resumed, reduced, queued, steps60, steps120 };
   });
   console.log('Auto cadence', result);
+  assert.equal(result.redraws, 1);
+  assert.equal(result.resumed, result.initial);
   assert.ok(result.reduced < result.initial);
   assert.equal(result.queued, 1);
   assert.ok(Math.abs(result.steps60 - 90) <= 1);
