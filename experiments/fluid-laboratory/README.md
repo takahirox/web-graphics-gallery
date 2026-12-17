@@ -47,58 +47,106 @@ the particle allocation may grow WASM memory. Only reset uploads particles.
 During live motion [the bridge](site/gpu.js) writes the uniform, encodes
 the passes and submits without waiting for completion or mapping buffers.
 
+## Simulation
+
+A scene unit represents one metre. Gravity is 9.81 m/s². The sphere
+intersects the floor of the 4 m diameter vessel. The lip is 0.49 m high
+to accommodate the recovered pool depth. The seeded particle volume is
+spacing cubed. With seed 13 the budgets are as follows.
+
+| Preset | Particles | Spacing | Padded grid | Density sweeps | Long edge |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eco | 4,859 | 0.1 m | 36³ | 2 | 840 px |
+| Fine | 20,849 | 0.0625 m | 56³ | 3 | 1,440 px |
+
+[The solver](site/solve.wgsl) predicts motion with gravity, an angled
+submerged pump and pointer forces. The pump recirculates existing water.
+The 6.5 m/s speed limit keeps an advective step below one grid cell in
+both presets. After prediction and each correction, project particles out
+of solids and damp inward normal velocity. Handle the floor and sphere
+jointly at their intersection circle.
+
+Each sweep clears the grid, scatters predicted mass to 27 nodes with
+quadratic B-spline weights and gathers a position correction. Separate
+dispatches synchronize across workgroups. For node mass M, grid pitch h,
+particle spacing s and precomputed solid fraction B, the compression
+constraint is
+
+    C = max(0, M (s/h)³ + B − 1)
+    Δx = −1.65 h Σ w C (node − particle)     (offsets in grid coordinates)
+
+The weighted first moment approximates the gradient. Bound each sweep to
+0.2 h and add the displacement divided by the step time to velocity.
+Recompute density after displacement for the next sweep. B estimates
+kernel support occupied by floor, wall and sphere using smoothed signed
+distances. Without it, particles can pile up on the bed without triggering
+pressure. Underfilled air cells exert no attraction. The last sweep uses
+a half-cell offset relative to the preceding sweeps to reduce grid locking.
+
+Only the last sweep transfers momentum. Signed integer atomics at 1/4096
+resolution keep grid sums independent of scheduling. Even 21,000 particles
+at the speed cap fit in a single i32 accumulator. Blend 14% of interpolated
+velocity into particle velocity to damp unresolved modes. There is no
+added cohesion, reseeding or artificial surface tension.
+
 ## From particles to pixels
 
-1. Clear the padded 3D grid. [Scatter](site/solve.wgsl) particle mass
-   and momentum onto 3×3×3 nodes with quadratic B-spline weights. Each
-   cell has four signed atomics in units of 1/4096. Even if all 21,000
-   particles occupied one node at the 6.5 speed cap, momentum would fit
-   in i32. No per-cell lists can overflow. Work is linear in the number
-   of particles plus grid size.
-2. A separate dispatch gathers from the completed grid. Eight particles
-   per cell is the reference density. Positive excess density drives an
-   outward acceleration using the weighted first moment of the stencil.
-   The inverse second moment of the quadratic kernel gives the factor
-   4 divided by cell spacing in grid coordinates. Blend 24% of the local
-   grid velocity into the retained velocity for numerical viscosity.
-   Apply gravity, pump and gesture, limit speed, advance, then project out
-   of the floor, perimeter, ceiling and sphere with damped normal rebound.
-   The sphere meets the floor along a circle, handled as a joint constraint.
-   Only each particle's owner writes its record. No other particle is
-   read during gather.
-3. [Rasterize](site/surface.wgsl) four vertices per particle into two
-   half-float targets. Max blending finds the front hemisphere. Additive
-   blending integrates chord length scaled by represented volume.
-   Low-density spray uses smaller radii. [Two separable passes](site/screen.wgsl)
-   smooth depth and thickness together, attenuating across depth jumps.
-   Empty pixels stay empty. Recenter depth before the intermediate
-   half-float store to preserve precision near the focus.
-4. [Shade](site/light.wgsl) with depth-derived normals and analytic
-   intersections. The same sphere, cylindrical rim, bed and studio floor
-   occlude primary rays and appear in secondary rays outside the frame.
-   Use water IOR 1.333, Schlick reflectance, Snell refraction and
-   per-channel exponential attenuation bounded by the next opaque hit.
-   Fine adds an approximate exit ray and a bounded curvature-based light
-   concentration on the bed. A procedural HDR window and strip light,
-   contact falloff and analytic soft shadow masks light the installation.
-   Tone map, encode for display, then blend high-contrast pixels toward
-   their immediate neighbours. No frame history survives a moving crest.
+1. [Fit kernels](site/surface.wgsl) once per rendered frame. Bin particle
+   indices in GPU linked lists with cell width 2.5 s. Accumulate mean
+   offset and covariance in the surrounding 27 bins using compact weights
+   (1 − squared normalized distance)² within support. Shift toward the mean
+   by at most 0.55 s, tapering to zero at solids. The positive shape
+   matrix aI + bC shares the eigenvectors of covariance C. A diagonal floor
+   keeps thin sheets invertible, the trace bounds every radius to √3 s,
+   isolated drops have radius 0.6 s, and crowded coincident samples get a
+   larger isotropic core. The rendering grid is independent of the solver.
+2. Rotate the matrix into camera space. Its projected 2×2 block gives an
+   ellipse. The conditional mean and Schur complement give the tilted
+   midpoint and half chord along each orthographic ray. Draw six vertices
+   per particle in a single triangle list. Max blend front depth. Add
+   chords normalized by projected area so each integral equals s³.
+3. [Filter](site/screen.wgsl) at full resolution. Walk outward on each
+   side in two separable passes with 10 or 12 taps per side. Follow local
+   slope, reject nearer occluders and clamp a farther layer to a small
+   setback at the edge. Two shorter contiguous passes suppress stride
+   patterns. All four passes retain the original coverage mask and reuse
+   two half-float depth and thickness attachments.
+4. [Trace transmission](site/optics.wgsl) through a fresh trilinear
+   occupancy texture packed from the corrected particle grid. Follow the
+   first liquid interval for up to 9 or 16 samples, interpolate the exit
+   and estimate its inward normal from the density gradient. The nearest
+   opaque intersection bounds travel. Sub-grid spray falls back to the
+   normalized chord and a locally parallel interface.
+5. [Shade](site/light.wgsl) with depth-derived normals, water IOR 1.333,
+   Schlick Fresnel and Snell refraction. The effective absorption rates
+   (0.48, 0.155, 0.086) per metre include suspended matter and are artistic
+   estimates. A 1 cm film transmits about 99.5% of red light, a metre about
+   62%. Secondary rays intersect the analytic brass, rim, bed and studio
+   even off screen. A softer, higher window keeps the bed visible.
+6. Trace an overhead light through the top of the density field. Project
+   refracted samples onto a 128² bed map with normalized additive disks.
+   Sample the bounded gain at the actual bed hit. Tone map, encode and
+   apply current-frame contrast-sensitive antialiasing. No history crosses
+   moving reflections or camera cuts.
 
 ## Limits
 
-This is a weakly compressible visual model. Mass is carried by a fixed
-population. Grid mass is quantized, pressure is capped, and the velocity
-blend dissipates small eddies. The pump adds energy to existing particles.
-An invisible extension above the rim and a ceiling retain extreme splashes.
-Below 18 callbacks per second the catch-up limit slows simulated time.
+This is a finite-iteration density relaxation. It reduces compression
+without solving a global divergence equation. Fixed-point rounding,
+particle layering near solids, residual density error, dissipative
+transfers and imperfect momentum conservation remain. An invisible
+extension of the wall and a ceiling retain extreme splashes. Below 18
+callbacks per second the catch-up cap slows simulated time.
 
-The depth field holds one visible layer. Overlapping sheets can merge,
-hidden water can contribute to thickness, and grazing spray can show
-scalloped edges or sparkle. The exit direction assumes locally parallel
-interfaces. The brass reflects an approximate studio, without a recursive
-image of the water. The light concentration is a local proxy and cannot
-project a true caustic onto a distant wall. No spectral transport, foam
-model or entrained air is simulated.
+The screen records one visible front. Its filtered envelope and the
+coarser exit volume can disagree at silhouettes and thin sheets. Closely
+spaced layers can merge. Separate droplets can contribute to the same
+chord. The ray budget bounds attenuation in deep water. Total internal
+reflection gets one reflected ray. There is no recursive water image in
+the brass or subsequent re-entry after an exit. Steep spray can sparkle.
+The overhead map approximates focusing on the bed alone, with a simple
+sphere mask. No spectral transport, foam or entrained air is simulated.
 
+See the [matched frames, alternatives and measurements](../../docs/fluid-laboratory/README.md).
 Source, shaders, geometry and captures are original and covered by the
 [repository MIT license](../../LICENSE).

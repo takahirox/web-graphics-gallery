@@ -37,11 +37,13 @@ struct Lab {
 impl Lab {
     fn reset(&mut self, detail: bool, mut seed: u32) {
         let cells = if detail { 32 } else { 20 };
-        let h = 4.0 / cells as f32;
-        let s = 0.5 * h;
-        self.params.grid = [(cells + 4) as f32, h, s, DT];
+        // Keep the seeded lattice independent of the pressure grid. Both
+        // grids need two guard nodes per side for the shifted stencils.
+        let s = 2.0 / cells as f32;
+        let nodes = if detail { 52 } else { 32 };
+        self.params.grid = [(nodes + 4) as f32, 4.0 / nodes as f32, s, DT];
         self.params.ball = BALL;
-        self.params.drive = [1.0, 0.24, 2.0, 3.25];
+        self.params.drive = [1.0, 0.14, 2.0, 3.25];
         self.params.view[3] = detail as u8 as f32;
         self.yaw = 0.32;
         self.pitch = 0.55;
@@ -164,6 +166,22 @@ mod tests {
         assert_eq!(lab.steps(10.), 5);
         assert_eq!((0..60).map(|_| lab.steps(1. / 60.)).sum::<u32>(), 90);
         assert_eq!(lab.steps(f64::NAN), 0);
+    }
+    #[test]
+    fn pressure_stencils_fit() {
+        let mut lab = Lab::default();
+        for detail in [false, true] {
+            lab.reset(detail, 13);
+            let [side, h, s, dt] = lab.params.grid;
+            assert!(6.5 * dt < h);
+            let radius = 0.46 * s;
+            for offset in [1.5, 2.0] {
+                for position in [radius, lab.params.drive[3], 4.0 - radius] {
+                    let base = (position / h + offset - 0.5).floor();
+                    assert!(base >= 0.0 && base + 2.0 < side);
+                }
+            }
+        }
     }
     #[test]
     fn release() {
