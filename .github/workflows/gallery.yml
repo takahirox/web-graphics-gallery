@@ -23,7 +23,9 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps --only-shell chromium
-      - name: Build with Emscripten 6.0.13
+      - name: Install Rust and WebAssembly target
+        run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - name: Build with Emscripten 6.0.13 and Rust 1.100.0
         run: |
           sdk="$RUNNER_TEMP/emsdk"
           git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk.git "$sdk"
@@ -35,6 +37,7 @@ jobs:
       - name: Validate WASM, WGSL and WebGPU in Chromium with SwiftShader
         run: |
           npm test
+          npm run benchmark:fluid
           npm run benchmark -- center pool aisle
           STAGE=rebuild npm run benchmark -- center
       - name: Retain screenshots and measured diagnostics

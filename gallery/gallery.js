@@ -7,6 +7,14 @@ const experiments = [
     preview: 'preview.jpg',
     techniques: ['WebGPU', 'C++', 'WASM'],
   },
+  {
+    path: 'fluid-laboratory/',
+    title: 'The Fluid Laboratory',
+    description:
+      'Stir a tide of clear water and send it curling over a polished brass sphere.',
+    preview: 'preview.jpg',
+    techniques: ['Rust', 'WASM', 'WebGPU'],
+  },
 ];
 
 for (const [i, experiment] of experiments.entries()) {

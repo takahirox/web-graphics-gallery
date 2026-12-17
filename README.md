@@ -6,12 +6,16 @@ API, assets and controls.
 
 [![The Light Cathedral, a suspended prism above a pool](experiments/cathedral/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/)
 
+[![The Fluid Laboratory, water cresting over brass](experiments/fluid-laboratory/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/fluid-laboratory/)
+
 ## Build and run
 
-Use Bash, Git, Python 3, Node.js 26.12.1 with npm, and Emscripten 6.0.13.
+Use Bash, Git, Python 3, Node.js 26.12.1 with npm, [rustup](https://rustup.rs/)
+for Rust 1.100.0, and Emscripten 6.0.13.
 From the checkout root on macOS or Linux, set up the SDK once in a new directory.
 
 ```bash
+rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
 sdk=$(mktemp -d)/emsdk
 git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk.git "$sdk"
 test "$(git -C "$sdk" rev-parse HEAD)" = 35659964bc2762fffec0d257997fb61475f765b7
@@ -62,6 +66,22 @@ unavailable device or failed scene load shows an alert and a gallery link.
 See the [sample captures](docs/cathedral/README.md) and [rendering notes](experiments/cathedral/README.md) for the optical
 approximations, data format and performance limits.
 
+## The Fluid Laboratory
+
+Open [the local basin](http://127.0.0.1:8080/web-graphics-gallery/fluid-laboratory/).
+Rust prepares a seeded release of water. WebGPU simulates its motion in 3D
+and reconstructs a transparent surface around a brass sphere.
+Drag to stir. Shift-drag or use two fingers to orbit. Scroll or pinch to zoom.
+With the canvas focused, use arrows to orbit, + and − to zoom, and Space
+to stir. Pause freezes the water while you compose a view. Reset repeats
+the release. Set Jet to zero to let the water settle.
+
+Changing quality restarts the basin. Eco reduces particle count and shading
+cost. Fine adds detail. Auto chooses a budget and can lower render resolution.
+Use Stats for actual dimensions, step count and frame interval.
+See the [implementation notes](experiments/fluid-laboratory/README.md)
+and [captures and measurements](docs/fluid-laboratory/README.md).
+
 ## Add an experiment
 
 1. Give the experiment a unique directory under `experiments/`. Keep source
@@ -78,8 +98,10 @@ approximations, data format and performance limits.
 
 ## Validation and publication
 
-`npm test` runs Node tests on the built module and quality controller, then
+`npm test` runs Rust and Node tests on the experiment code, then
 Playwright Chromium with the SwiftShader WebGPU adapter against a temporary loopback server.
+Run `node tests/fluid.js` for the fluid tests alone and `npm run benchmark:fluid`
+for active measurements. Both save evidence in `evidence/fluid/`.
 The partition and cathedral tests read back HDR lighting and save fixed-exposure
 comparisons in `evidence/transport/`.
 The suite exercises both desktop and emulated touch viewports. It checks
@@ -104,6 +126,7 @@ URL and run the same browser suite against it, keeping the trailing slash.
 
 ```bash
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/browser.js
+GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/fluid.js
 ```
 
 Record the run URL, merged SHA, actual deployed URL, screenshots and results
