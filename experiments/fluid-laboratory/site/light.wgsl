@@ -5,11 +5,11 @@ const ink = vec3f(0.027, 0.075, 0.085);
 
 fn studio(d: vec3f) -> vec3f {
   let sky = mix(vec3f(0.035,0.075,0.11), vec3f(0.79,1.04,1.22), smoothstep(-0.1,0.9,d.y));
-  let window = smoothstep(0.24,0.29,d.y)*(1.0-smoothstep(0.77,0.82,d.y));
-  let panes = smoothstep(0.035,0.055,abs(fract(d.x*4.0)-0.5));
+  let window = smoothstep(0.59,0.69,d.y)*(1.0-smoothstep(0.84,0.93,d.y));
+  let panes = smoothstep(0.023,0.074,abs(fract(d.x*4.0)-0.5));
   let sun = max(0.0, dot(d,normalize(vec3f(-0.65,0.76,-0.48))));
   let strip = 1.0-smoothstep(0.015,0.052,abs(d.y-0.12));
-  return sky + vec3f(4.7,5.9,6.9)*window*panes*smoothstep(0.18,0.28,-d.z)
+  return sky + vec3f(2.8,3.4,3.9)*window*panes*smoothstep(0.18,0.28,-d.z)
     + vec3f(1,0.82,0.54)*(strip*2.7+pow(sun,110.0)*18.0);
 }
 
@@ -32,7 +32,7 @@ fn trace(o: vec3f,d: vec3f) -> Hit {
       hit.t = bed;
       hit.material = 2;
     }
-    let t = (0.32-o.y)/d.y;
+    let t = (0.49-o.y)/d.y;
     let r = length(o.xz+d.xz*t);
     if t > 0 && r >= 2.0 && r <= 2.14 {
       let slope = 0.54*smoothstep(0.046,0.071,abs(r-2.07))*sign(r-2.07);
@@ -45,7 +45,7 @@ fn trace(o: vec3f,d: vec3f) -> Hit {
   for (var i=0; i<2; i++) {
     let t = select(inner,outer,i==1);
     let p = o+d*t;
-    if t>0.0001 && t<hit.t && p.y<=0.32 && p.y>=-0.38 {
+    if t>0.0001 && t<hit.t && p.y<=0.49 && p.y>=-0.38 {
       hit = Hit(t,normalize(vec3f(p.x,0,p.z))*select(-1.,1.,i==1),4);
     }
   }
@@ -88,7 +88,7 @@ fn finish(p:vec3f, d:vec3f, h:Hit) -> vec3f {
   var metal = 0.0;
   if h.material==2 {
     let grooves = abs(fract(r*4.0+0.5)-0.5);
-    base = mix(vec3f(0.17,0.27,0.27), vec3f(0.073,0.19,0.22), smoothstep(0.,0.036,grooves));
+    base = mix(vec3f(0.28,0.35,0.32), vec3f(0.062,0.155,0.17), smoothstep(0.,0.057,grooves));
     base *= 0.56+0.44*smoothstep(0.,0.28,2.-r);
   } else if h.material==3 {
     metal = 1.-smoothstep(0.004,0.011,abs(r-2.082));
@@ -98,7 +98,7 @@ fn finish(p:vec3f, d:vec3f, h:Hit) -> vec3f {
     }
   } else {
     base = select(ink,ivory,r<2.05);
-    metal = 1.0-smoothstep(0.008,0.016,abs(p.y-0.227));
+    metal = 1.0-smoothstep(0.008,0.016,abs(p.y-0.38));
     if p.y < -0.23 { base *= 0.25; }
   }
   let spec = pow(max(dot(reflected,l),0.),64.);
@@ -132,32 +132,34 @@ fn illuminate(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var color:vec3f;
   if layer.y>0. && t<h.t {
     let point = o+d*t;
-    let k = i32(clamp(round(u.grid.z*0.31/u.view.z),1.,6.));
+    let k = i32(clamp(round(u.grid.z*0.43/u.view.z),1.,12.));
     let dx = slope(p,vec2i(k,0),layer.x);
     let dy = slope(p,vec2i(0,k),layer.x);
     let n = normalize(u.eye.xyz*(u.view.z*f32(k))-u.right.xyz*dx+u.up.xyz*dy);
     let transmission = refract(d,n,1./1.333);
     let back = trace(point,transmission);
-    let path = min(layer.y,back.t);
-    let absorb = exp(-vec3f(2.35,0.67,0.4)*path);
-    var through = finish(point+back.t*transmission,transmission,back);
-    if u.view.w>0. {
-      if back.t>path {
-        through = mix(through,scene(point+transmission*path,d),smoothstep(0.,0.6,back.t-path));
-      }
-      // Local focusing proxy for the shallow bed. Limit gain near steep edges.
+    let leave = exitWater(point,transmission,back.t,layer.y,n);
+    // Effective inverse metres, including suspended matter. Thin films
+    // transmit almost white. Opaque objects terminate absorption.
+    let absorb = exp(-vec3f(0.48,0.155,0.086)*leave.distance);
+    var through: vec3f;
+    if leave.distance < back.t {
+      let out = refract(transmission,leave.inward,1.333);
+      let tir = dot(out,out)<0.5;
+      let ray = select(out,reflect(transmission,leave.inward),tir);
+      let exitPoint = point+transmission*leave.distance;
+      through = scene(exitPoint,ray);
+    } else {
+      let receiver = point+back.t*transmission;
+      through = finish(receiver,transmission,back);
       if back.material==2 {
-        let a = vec2i(2*k,0);
-        let b = vec2i(0,2*k);
-        let curvature = 4.*layer.x - textureLoad(field,p+a,0).x - textureLoad(field,p-a,0).x
-                       - textureLoad(field,p+b,0).x - textureLoad(field,p-b,0).x;
-        let gain = clamp(curvature/u.grid.z,-0.25,0.65);
-        through *= 1.+gain*smoothstep(0.28,0.82,n.y)*smoothstep(0.,0.18,path);
+        let gain = textureSampleLevel(caustic,linear,receiver.xz*.25+.5,0).x;
+        through *= 1.+clamp((gain-1.)*.46,-.26,1.3)*smoothstep(0.,.25,back.t);
       }
     }
     let reflected = scene(point,reflect(d,n));
     let fresnel = 0.0204 + 0.9796*pow(1.-clamp(dot(-d,n),0.,1.),5.);
-    color = mix(through*absorb+vec3f(0.002,0.047,0.065)*(1.-absorb),reflected,fresnel);
+    color = mix(through*absorb+vec3f(0.008,0.068,0.084)*(1.-absorb),reflected,fresnel);
   } else {
     color = finish(o+d*h.t,d,h);
   }

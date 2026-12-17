@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { cpus } from 'node:os';
 
 const benchmark = process.argv.includes('--benchmark');
+const batch = benchmark && process.argv.includes('--batch');
+const baseline = batch || (benchmark && process.argv.includes('--before'));
 const soak = process.argv.includes('--soak');
 const out = 'evidence/fluid';
 await mkdir(out, { recursive: true });
@@ -15,7 +17,7 @@ const { url, server } = process.env.GALLERY_URL
 const browser = await chromium.launch(launchOptions);
 const errors = [];
 const report = { browser: browser.version(), cpu: cpus()[0].model, url, runs: [] };
-const route = url + 'fluid-laboratory/';
+const route = url + (baseline ? 'before/' : 'fluid-laboratory/');
 
 async function open(options = {}) {
   const page = await browser.newPage(options);
@@ -38,6 +40,37 @@ async function shot(page, name) {
 
 async function controlled() {
   const page = await open({ viewport: { width: 1280, height: 800 } });
+  // Instrument the original build only in the offline comparison. A second
+  // control changes just the primitive batch, keeping the old sphere equations.
+  if (baseline) {
+    await page.route('**/before/gpu.js', async (request) => {
+      const response = await request.fetch();
+      let body = (await response.text())
+        .replace('count: 4', 'count: 6')
+        .replace('buffer(32, B.QUERY', 'buffer(48, B.QUERY')
+        .replace('queries, 0, 4', 'queries, 0, 6')
+        .replace(
+          'view ? undefined : stamp',
+          'pipeline === vertical ? stamp(undefined, 4) : pipeline === shade ? stamp(5) : view ? undefined : stamp',
+        );
+      if (batch)
+        body = body
+          .replace('triangle-strip', 'triangle-list')
+          .replace('passes.layers, 4, count', 'passes.layers, 6 * count, 1');
+      await request.fulfill({ response, body });
+    });
+    if (batch)
+      await page.route('**/before/surface.wgsl', async (request) => {
+        const response = await request.fetch();
+        const body = (await response.text())
+          .replace('let a = particles[j];', 'let a = particles[i/6];')
+          .replace(
+            'let corner = vec2f(f32(i & 1), f32(i >> 1))',
+            'let k = array<u32,6>(0,1,2,2,1,3)[i%6]; let corner = vec2f(f32(k & 1), f32(k >> 1))',
+          );
+        await request.fulfill({ response, body });
+      });
+  }
   // Own the clock and use the production module without the UI animation loop.
   await page.goto(url);
   await page.evaluate(
@@ -76,6 +109,8 @@ async function state(page) {
       escaped = 0,
       peak = 0,
       contacts = 0,
+      annulus = 0,
+      moment = 0,
       density = 0,
       height = 0,
       energy = 0,
@@ -94,6 +129,10 @@ async function state(page) {
         Math.hypot(vx, vy, vz) > 6.501
       )
         escaped++;
+      if (Math.hypot(x, z) > 0.95 && Math.hypot(x, z) < 1.8) {
+        moment += y;
+        annulus++;
+      }
       if (d < 0.59 + r + 0.002) contacts++;
       peak = Math.max(peak, rho);
       density += rho;
@@ -109,6 +148,7 @@ async function state(page) {
       escaped,
       contacts,
       crest: height,
+      columnDepth: (2 * moment) / annulus,
       energy: energy / count,
       peak,
       density: density / count,
@@ -166,6 +206,14 @@ async function stability(page, detail) {
   }
   const resting = report.runs.at(-1);
   assert.ok(resting.crest < first.crest && resting.energy < first.energy);
+  // At rest twice the mean particle height in an unobstructed column
+  // estimates its depth. Compare with seed volume minus submerged brass,
+  // allowing one particle spacing for the discrete top and bottom layers.
+  const spacing = detail ? 0.0625 : 0.1;
+  const depth = resting.columnDepth;
+  const cap = (h) => Math.PI * (0.59 ** 2 * h - h ** 3 / 3);
+  const filled = Math.PI * 4 * depth - (cap(depth - 0.49) - cap(-0.49));
+  assert.ok(Math.abs(filled - resting.count * spacing ** 3) < Math.PI * 4 * spacing);
   if (soak) {
     // Stress repeated restarts of the pump over 30 more simulated seconds.
     for (let i = 0; i < 60; i++) {
@@ -187,6 +235,8 @@ async function measure(page, detail) {
     const { device, info } = lab;
     const times = [],
       physics = [],
+      reconstruction = [],
+      lighting = [],
       rendering = [];
     const iterations = 45,
       warmup = 10;
@@ -204,6 +254,10 @@ async function measure(page, detail) {
       if (info.timing) {
         const stamps = new BigUint64Array(await read(lab.stamps));
         physics.push(Number(stamps[1] - stamps[0]) / 1e6);
+        if (stamps.length >= 6) {
+          reconstruction.push(Number(stamps[4] - stamps[2]) / 1e6);
+          lighting.push(Number(stamps[3] - stamps[5]) / 1e6);
+        }
         rendering.push(Number(stamps[3] - stamps[2]) / 1e6);
       }
     }
@@ -232,6 +286,8 @@ async function measure(page, detail) {
       times: percentiles(times),
       physics: percentiles(physics),
       render: percentiles(rendering),
+      reconstruction: percentiles(reconstruction),
+      lighting: percentiles(lighting),
     };
   }, detail);
   console.log(result);
@@ -247,13 +303,14 @@ try {
   }
   await page.close();
   if (!benchmark) {
-    await autoCadence();
+    report.cadence = await autoCadence();
     for (const mobile of [false, true]) await interaction(mobile);
     for (const kind of ['unsupported', 'wasm', 'loss']) await failure(kind);
   }
   assert.deepEqual(errors, []);
+  const measurement = batch ? '/batch.json' : baseline ? '/before.json' : '/benchmark.json';
   await writeFile(
-    out + (benchmark ? '/benchmark.json' : soak ? '/soak.json' : '/results.json'),
+    out + (benchmark ? measurement : soak ? '/soak.json' : '/results.json'),
     JSON.stringify(report, null, 2),
   );
 } finally {
@@ -344,6 +401,7 @@ async function autoCadence() {
   assert.ok(Math.abs(result.steps120 - 90) <= 1);
   assert.equal(await page.textContent('#failure'), '');
   await page.close();
+  return result;
 }
 
 async function interaction(mobile) {
@@ -370,6 +428,24 @@ async function interaction(mobile) {
   const waitSteps = (steps) =>
     page.waitForFunction(async (n) => (await import('./main.js')).lab.info.steps >= n, steps);
   await waitSteps(3);
+  const auto = await info();
+  if (mobile) assert.equal(auto.detail, false);
+  const cadence = await page.evaluate(async () => {
+    const { info } = (await import('./main.js')).lab;
+    const intervals = [];
+    let last;
+    for (let i = 0; i <= 45; i++) {
+      const now = await new Promise(requestAnimationFrame);
+      if (last !== undefined) intervals.push(now - last);
+      last = now;
+    }
+    intervals.sort((a, b) => a - b);
+    return {
+      width: info.width,
+      height: info.height,
+      intervals: [0.5, 0.9, 0.95].map((p) => intervals[Math.ceil(p * intervals.length) - 1]),
+    };
+  });
   const first = await pixels(page, name + '-live');
   await waitSteps((await info()).steps + 12);
   const evolution = change(first, await pixels(page, name + '-flow'));
@@ -469,6 +545,8 @@ async function interaction(mobile) {
     'solid',
   );
   await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('+');
+  await page.keyboard.press('-');
   await page.keyboard.press('Tab');
   assert.equal(
     await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
@@ -484,6 +562,12 @@ async function interaction(mobile) {
   assert.equal(await page.inputValue('#jet'), '1.5');
   await tap(page.locator('#pause'));
   await waitSteps(4);
+  await canvas.focus();
+  await page.evaluate(() => {
+    window.stirred = false;
+  });
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => window.stirred);
   // Emulate a visibility transition without depending on the headless window manager.
   const hidden = await page.evaluate(async () => {
     const { lab } = await import('./main.js');
@@ -502,7 +586,7 @@ async function interaction(mobile) {
   await tap(page.locator('#meter'));
   assert.match(await page.innerText('#stats'), /drops .* steps/);
   assert.equal(await page.textContent('#failure'), '');
-  report.runs.push({ name, paused, evolution, orbit });
+  report.runs.push({ name, auto, cadence, paused, evolution, orbit });
   await tap(page.getByRole('link', { name: 'Gallery' }));
   await page.waitForURL(url);
   await page.close();
