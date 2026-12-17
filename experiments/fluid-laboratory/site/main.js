@@ -22,6 +22,7 @@ try {
 function run() {
   const quality = $('#quality');
   const pointers = new Map();
+  let cameraGesture = false;
   let paused = false,
     dirty = true,
     pending = 0,
@@ -29,9 +30,13 @@ function run() {
     average = 0,
     scale = 1;
   let input = {};
+  function schedule() {
+    if (!pending && !document.hidden && !stopped) pending = requestAnimationFrame(update);
+  }
+
   function request() {
     dirty = true;
-    if (!pending && !document.hidden && !stopped) pending = requestAnimationFrame(update);
+    schedule();
   }
 
   function resize() {
@@ -87,7 +92,7 @@ function run() {
           resize();
         }
       }
-      if (!paused) pending = requestAnimationFrame(update);
+      if (!paused) schedule();
     } catch (error) {
       fail(error.message);
     }
@@ -136,7 +141,9 @@ function run() {
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, e);
-    if (pointers.size > 1 || e.shiftKey || e.button !== 0) input.push = 0;
+    // Only a fresh first contact can return to stirring after a pinch.
+    cameraGesture = pointers.size > 1;
+    if (cameraGesture || e.shiftKey || e.button !== 0) input.push = 0;
     else stir(e.clientX / innerWidth, e.clientY / innerHeight, 0);
   };
   canvas.oncontextmenu = (e) => e.preventDefault();
@@ -151,7 +158,7 @@ function run() {
       const distance = (a) =>
         Math.max(10, Math.hypot(other.clientX - a.clientX, other.clientY - a.clientY));
       orbit(dx / 2, dy / 2, distance(e) / distance(prev));
-    } else if (e.shiftKey || e.buttons !== 1) orbit(dx, dy);
+    } else if (cameraGesture || e.shiftKey || e.buttons !== 1) orbit(dx, dy);
     else stir(e.clientX / innerWidth, e.clientY / innerHeight, dx / 16);
   };
   canvas.onpointerup =
