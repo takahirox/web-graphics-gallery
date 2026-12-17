@@ -430,7 +430,8 @@ async function interaction(mobile) {
   else await page.mouse.up();
   await tap(page.locator('#pause'));
   await page.getByText('Resume', { exact: true }).waitFor();
-  await page.waitForTimeout(250);
+  // Pause queues one last redraw. Let it run before sampling the idle frame count.
+  await page.evaluate(() => new Promise(requestAnimationFrame));
   const paused = await info();
   const before = await pixels(page, name + '-paused');
   await page.waitForTimeout(300);
