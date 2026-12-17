@@ -22,7 +22,7 @@ try {
 function run() {
   const quality = $('#quality');
   const pointers = new Map();
-  let cameraGesture = false;
+  let gesture;
   let paused = false,
     dirty = true,
     pending = 0,
@@ -142,23 +142,29 @@ function run() {
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, e);
     // Only a fresh first contact can return to stirring after a pinch.
-    cameraGesture = pointers.size > 1;
-    if (cameraGesture || e.shiftKey || e.button !== 0) input.push = 0;
+    if (pointers.size > 1) gesture = 'camera';
+    else gesture = e.pointerType === 'touch' ? 'pending' : 'stir';
+    if (gesture !== 'stir' || e.shiftKey || e.button !== 0) input.push = 0;
     else stir(e.clientX / innerWidth, e.clientY / innerHeight, 0);
   };
   canvas.oncontextmenu = (e) => e.preventDefault();
   canvas.onpointermove = (e) => {
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
-    pointers.set(e.pointerId, e);
     const dx = e.clientX - prev.clientX,
       dy = e.clientY - prev.clientY;
+    if (gesture === 'pending') {
+      // Measure from touch-down so small jitters while starting a pinch don't stir.
+      if (Math.hypot(dx, dy) < 5) return;
+      gesture = 'stir';
+    }
+    pointers.set(e.pointerId, e);
     if (pointers.size > 1) {
       const other = [...pointers.values()].find((a) => a !== e);
       const distance = (a) =>
         Math.max(10, Math.hypot(other.clientX - a.clientX, other.clientY - a.clientY));
       orbit(dx / 2, dy / 2, distance(e) / distance(prev));
-    } else if (cameraGesture || e.shiftKey || e.buttons !== 1) orbit(dx, dy);
+    } else if (gesture === 'camera' || e.shiftKey || e.buttons !== 1) orbit(dx, dy);
     else stir(e.clientX / innerWidth, e.clientY / innerHeight, dx / 16);
   };
   canvas.onpointerup =

@@ -384,7 +384,12 @@ async function interaction(mobile) {
     };
     await page.waitForFunction(() => Number.isFinite(window.eyeX));
     const eye = await page.evaluate(() => window.eyeX);
-    await touch('touchStart', { x: 120, y: 350, id: 1 }, { x: 230, y: 350, id: 2 });
+    // A pinch can start several solver steps before the second finger lands.
+    const firstFinger = { x: 120, y: 350, id: 1 };
+    await touch('touchStart', firstFinger);
+    await waitSteps((await info()).steps + 2);
+    assert.equal(await page.evaluate(() => window.stirred), false);
+    await touch('touchStart', firstFinger, { x: 230, y: 350, id: 2 });
     await touch('touchMove', { x: 148, y: 380, id: 1 }, { x: 320, y: 380, id: 2 });
     await waitForOrbit(eye);
     const afterPinch = await page.evaluate(() => window.eyeX);
