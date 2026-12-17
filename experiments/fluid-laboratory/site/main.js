@@ -68,10 +68,10 @@ function run() {
     pending = 0;
     if (stopped || document.hidden) return;
     try {
-      const delta = last ? now - last : 0;
+      const delta = !paused && last ? now - last : 0;
       last = now;
       if (delta > 0) average = average ? average * 0.9 + delta * 0.1 : delta;
-      const steps = lab.steps(paused ? 0 : delta / 1000);
+      const steps = lab.steps(delta / 1000);
       if (dirty || steps) {
         lab.frame(steps, { ...input, jet: Number($('#jet').value) });
         input.dx = input.dy = 0;
