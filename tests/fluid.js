@@ -247,6 +247,7 @@ try {
   }
   await page.close();
   if (!benchmark) {
+    await autoCadence();
     for (const mobile of [false, true]) await interaction(mobile);
     for (const kind of ['unsupported', 'wasm', 'loss']) await failure(kind);
   }
@@ -279,6 +280,55 @@ function change(a, b) {
   return diff;
 }
 
+async function autoCadence() {
+  // Keep Auto on the smaller grid with enough pixels to hit its resolution cap.
+  const page = await open({ viewport: { width: 720, height: 360 }, deviceScaleFactor: 2 });
+  await page.addInitScript(() => {
+    let id = 0;
+    const pending = new Map();
+    window.requestAnimationFrame = (callback) => {
+      pending.set(++id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => pending.delete(id);
+    window.tick = (now) => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      for (const callback of callbacks) callback(now);
+      return pending.size;
+    };
+  });
+  await page.goto(route);
+  const result = await page.evaluate(async () => {
+    const { lab } = await import('./main.js');
+    const { info } = lab;
+    const initial = info.width;
+    let now = 0,
+      queued = 0;
+    async function advance(frames, hz) {
+      const start = info.steps;
+      for (let i = 1; i <= frames; i++) {
+        queued = Math.max(queued, tick(now + (i * 1000) / hz));
+        if (i % 30 === 0) await lab.device.queue.onSubmittedWorkDone();
+      }
+      now += (frames * 1000) / hz;
+      return info.steps - start;
+    }
+    await advance(30, 25);
+    const reduced = info.width;
+    const steps60 = await advance(60, 60);
+    const steps120 = await advance(120, 120);
+    return { initial, reduced, queued, steps60, steps120 };
+  });
+  console.log('Auto cadence', result);
+  assert.ok(result.reduced < result.initial);
+  assert.equal(result.queued, 1);
+  assert.ok(Math.abs(result.steps60 - 90) <= 1);
+  assert.ok(Math.abs(result.steps120 - 90) <= 1);
+  assert.equal(await page.textContent('#failure'), '');
+  await page.close();
+}
+
 async function interaction(mobile) {
   const name = mobile ? 'touch' : 'desktop';
   const viewport = mobile ? { width: 390, height: 780 } : { width: 940, height: 630 };
@@ -306,13 +356,18 @@ async function interaction(mobile) {
   const first = await pixels(page, name + '-live');
   await waitSteps((await info()).steps + 12);
   const evolution = change(first, await pixels(page, name + '-flow'));
-  // Observe the actual uniform transfer for a fluid gesture.
+  // Observe the camera and brush uniforms while the solver is running.
   await page.evaluate(async () => {
     const { lab } = await import('./main.js');
     const queue = lab.device.queue;
     const write = queue.writeBuffer.bind(queue);
+    window.stirred = false;
     queue.writeBuffer = (...args) => {
-      if (args[2]?.[30] === 1) window.stirred = true;
+      const params = args[2];
+      if (params instanceof Float32Array) {
+        window.eyeX = params[20];
+        if (params[30] !== 0) window.stirred = true;
+      }
       write(...args);
     };
   });
@@ -322,6 +377,25 @@ async function interaction(mobile) {
   const x = viewport.width * 0.36,
     y = viewport.height * 0.48;
   if (mobile) {
+    // Chromium can deliver a coalesced move after the next simulation step.
+    const waitForOrbit = async (before) => {
+      await page.waitForFunction((x) => window.eyeX !== x || window.stirred, before);
+      assert.equal(await page.evaluate(() => window.stirred), false);
+    };
+    await page.waitForFunction(() => Number.isFinite(window.eyeX));
+    const eye = await page.evaluate(() => window.eyeX);
+    await touch('touchStart', { x: 120, y: 350, id: 1 }, { x: 230, y: 350, id: 2 });
+    await touch('touchMove', { x: 148, y: 380, id: 1 }, { x: 320, y: 380, id: 2 });
+    await waitForOrbit(eye);
+    const afterPinch = await page.evaluate(() => window.eyeX);
+    await touch('touchEnd', { x: 320, y: 380, id: 2 });
+    await touch('touchMove', { x: 156, y: 380, id: 1 });
+    await waitForOrbit(afterPinch);
+    await waitSteps((await info()).steps + 3);
+    await touch('touchEnd');
+    await waitSteps((await info()).steps + 1);
+    assert.equal(await page.evaluate(() => window.stirred), false);
+
     await touch('touchStart', { x, y, id: 1 });
     await touch('touchMove', { x: x + 45, y, id: 1 });
   } else {
