@@ -23,3 +23,11 @@ compile -Wl,--export=focus -Wl,--export=floor_image -o dist/cathedral/scene.wasm
 compile -DBAKE -Wl,--export=bake -o dist/baker.wasm
 node scripts/bake.js dist/baker.wasm
 node -e "require('node:fs').unlinkSync('dist/baker.wasm')"
+
+mkdir -p dist/fluid-laboratory
+cp -R experiments/fluid-laboratory/site/. dist/fluid-laboratory/
+(
+  cd experiments/fluid-laboratory
+  bash ../../scripts/fluid-cargo.sh build --locked --release --target wasm32-unknown-unknown
+  cp target/wasm32-unknown-unknown/release/fluid.wasm ../../dist/fluid-laboratory/
+)
