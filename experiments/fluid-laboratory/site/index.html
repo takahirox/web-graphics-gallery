@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Fluid Laboratory · Web Graphics Gallery</title>
+<link rel="icon" href="../mark.svg">
+<link rel="stylesheet" href="style.css">
+<canvas tabindex="0" aria-label="Interactive liquid basin" aria-describedby="hint"></canvas>
+<header>
+  <a href="../">← Gallery</a>
+  <h1>The Fluid Laboratory</h1>
+  <button id="meter" aria-expanded="false" aria-controls="stats">Stats</button>
+</header>
+<div id="stats" hidden></div>
+<div id="status" role="status">Filling the basin…</div>
+<div id="failure" role="alert" hidden></div>
+<footer hidden>
+  <p id="hint">Drag to stir · Shift-drag or two fingers to orbit · Scroll or pinch to zoom
+    <span>Arrow keys orbit · + / − zoom · Space stirs</span></p>
+  <div id="controls">
+    <button id="pause">Pause</button>
+    <button id="reset">Reset</button>
+    <label>Jet <input id="jet" type="range" min="0" max="1.5" step=".05" value="1"></label>
+    <select id="quality" aria-label="Quality">
+      <option>Auto</option><option>Eco</option><option>Fine</option>
+    </select>
+  </div>
+</footer>
+<script type="module" src="main.js"></script>
+</html>
