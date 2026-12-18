@@ -15,6 +15,14 @@ const experiments = [
     preview: 'preview.jpg',
     techniques: ['Rust', 'WASM', 'WebGPU'],
   },
+  {
+    path: 'horizon-circuit/',
+    title: 'The Horizon Circuit',
+    description:
+      'Race the last light along a mountain coast and chase the ghost of your fastest lap.',
+    preview: 'preview.jpg',
+    techniques: ['Rust', 'WASM', 'WebGPU'],
+  },
 ];
 
 for (const [i, experiment] of experiments.entries()) {
