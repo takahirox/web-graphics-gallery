@@ -154,6 +154,8 @@ async function checkLayout(page) {
 }
 async function desktop() {
   const page = await open(1280, 720);
+  // Allow the same navigation budget as the other SwiftShader suites.
+  page.setDefaultNavigationTimeout(60000);
   await page.goto(url);
   const card = page.getByRole('link', { name: /Horizon Circuit/ });
   await card.waitFor();
@@ -287,8 +289,16 @@ async function desktop() {
     ),
   );
   await page.keyboard.down('s');
-  // Cross a timing plane back toward an earlier sector.
-  for (let i = 0; i < 24 && !(await state(page))[14]; i++) await step(page, 5, 200);
+  // Pace the reverse crossing like drive() so the reload doesn't have to
+  // wait for up to 120 queued SwiftShader frames.
+  for (let i = 0; i < 24 && !(await state(page))[14]; i++) {
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 5; frame++) {
+        advance(200);
+        await present();
+      }
+    });
+  }
   await page.keyboard.up('s');
   assert.equal((await state(page))[14], 1);
   assert.equal((await state(page))[2], end[2]);
