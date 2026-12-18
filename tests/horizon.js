@@ -1,3 +1,4 @@
+import { fingers } from './horizon-touch.js';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -255,10 +256,17 @@ async function desktop() {
   await page.keyboard.up('s');
   assert.equal((await state(page))[14], 1);
   assert.equal((await state(page))[2], end[2]);
-  await page.evaluate(() => localStorage.setItem('horizon.inputs.v1', btoa('fake lap')));
+  // Even a valid current record under the obsolete handling key is ignored.
+  const legacy = await page.evaluate(() => {
+    const data = localStorage.getItem('horizon.inputs.v2');
+    localStorage.setItem('horizon.inputs.v1', data);
+    localStorage.setItem('horizon.inputs.v2', btoa('fake lap'));
+    return data;
+  });
   await page.reload();
   await ready(page);
   assert.equal((await state(page))[2], 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('horizon.inputs.v1')), legacy);
   // Start directly from Settings without passing through Retry or Resume.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.selectOption('#quality', 'Eco');
@@ -283,40 +291,122 @@ async function mobile() {
   );
   await page.goto(route);
   await ready(page);
-  const cdp = await page.context().newCDPSession(page);
-  const touch = async (type, bits) => {
-    const touchPoints = await page.evaluate(
-      (bits) =>
-        bits.map((id) => {
-          const { x, y, width, height } = document
-            .querySelector('[data-bit="' + id + '"]')
-            .getBoundingClientRect();
-          return { id, x: x + width / 2, y: y + height / 2 };
+  const touch = await fingers(page);
+  const check = async (mask, n = 1, dt = 32) => {
+    const rows = await page.evaluate(
+      ([n, dt]) =>
+        Array.from({ length: n }, () => {
+          advance(dt);
+          const held = [...document.querySelectorAll('.down')].reduce(
+            (a, b) => a | Number(b.dataset.bit),
+            0,
+          );
+          return [
+            game.state[23],
+            held,
+            game.state[5],
+            game.state[8],
+            game.info.puffs,
+            game.info.marks,
+            document.querySelector('[data-bit="1"]').classList.contains('down'),
+          ];
         }),
-      bits,
+      [n, dt],
     );
-    await cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    for (const [input, visible, , , , , gas] of rows) {
+      assert.deepEqual([input, visible, gas], [mask, mask, !!(mask & 1)]);
+    }
+    return rows;
   };
-  await touch('touchStart', [1, 8]);
-  await step(page, 18, 250);
-  const run = await state(page);
-  assert.ok(run[5] > 1 && run[10] > 0);
+  await page.evaluate(() => {
+    window.addEventListener('pointerdown', (e) => (window.lastFinger = e.pointerId));
+  });
+  await touch('Start', [1, 1]);
+  const launch = await check(1, 21, 250);
+  assert.ok(launch.at(-1)[2] > 16 && launch.every((r) => !r[4] && !r[5]));
+  assert.ok(await page.evaluate(() => document.activeElement !== document.querySelector('canvas')));
+  await touch('Start', [2, 4]);
+  await check(5, 3);
+  await touch('End', [2, 4]);
+  await check(1);
+  await touch('Start', [2, 8]);
+  await check(9, 3);
+  for (const dt of [16, 65]) {
+    await touch('Move', [2, 4]);
+    await check(5, 2, dt);
+    const neutral = await page.locator('[data-bit="4"]').evaluate((b) => b.offsetWidth / 2 + 5);
+    await touch('Move', [2, 4, neutral]);
+    await check(1, 2, dt);
+    await touch('Move', [2, 8]);
+    await check(9, 2, dt);
+  }
+  // Force a real loss of capture on one pointer, then deliver its late up.
+  await page.locator('[data-bit="8"]').evaluate((b) => b.releasePointerCapture(lastFinger));
+  await touch('Move', [2, 8, 18]);
+  await check(1);
+  await touch('End', [2, 8]);
+  await touch('Start', [2, 4]);
+  await check(5);
+  // CDP touchCancel cancels the entire gesture. Inject just the single
+  // pointer cancellation here and exercise the OS-wide case below.
+  await page
+    .locator('[data-bit="4"]')
+    .evaluate((b) =>
+      b.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: lastFinger })),
+    );
+  await check(1);
+  await touch('End', [2, 4]);
+  await touch('Start', [3, 1, 12]);
+  await check(1);
+  await touch('End', [3, 1, 12]);
+  await page.keyboard.down('a');
+  await check(5);
+  await page.keyboard.up('a');
+  assert.ok((await check(1))[0][2] > launch.at(-1)[2] + 3);
+  await touch('Start', [2, 8]);
+  await touch('Move', [1, 17]);
+  const drift = (await check(25, 8, 50)).at(-1);
+  assert.ok(drift[3] < -4 && drift[4] > 0 && drift[5] > 0);
   await shot(page, 'portrait');
-  await touch('touchCancel', []);
-  await step(page);
-  assert.equal(await page.evaluate(() => game.input), 0);
+  await touch('Move', [1, 1]);
+  await check(9);
+  await touch('End', [1, 1]);
+  await check(8);
+  await touch('Start', [1, 2]);
+  await check(10);
+  await touch('Cancel');
+  await check(0);
+  await page.locator('#retry').tap();
+  await touch('Start', [1, 1]);
+  await check(1, 19, 250);
   await page.setViewportSize({ width: 780, height: 390 });
-  await page.locator('#menu').tap();
+  await check(1);
+  await touch('Start', [2, 4]);
+  await check(5);
+  await touch('Move', [1, 17]);
+  await check(21, 7, 50);
+  await shot(page, 'landscape-drift');
+  await touch('Cancel');
+  await check(0);
+  const run = await state(page);
+  await touch('Start', [1, 1]);
+  await check(1);
+  await page.evaluate(() => document.querySelector('#menu').click());
+  await check(0);
+  await touch('End');
+  await touch('Start', [1, 1]);
+  await check(0);
+  await touch('End');
   await page.selectOption('#quality', 'Fine');
   await page.locator('#close').tap();
   await page.locator('#pause').tap();
-  await touch('touchStart', [2, 4]);
+  await touch('Start', [1, 2], [2, 4]);
   await step(page, 3);
   assert.equal(await page.evaluate(() => game.input), 6);
   assert.ok((await state(page))[5] < run[5]);
   assert.equal(await page.evaluate(() => game.info.samples), 4);
   await shot(page, 'landscape');
-  await touch('touchEnd', []);
+  await touch('End');
   await step(page);
   assert.equal(await page.evaluate(() => game.input), 0);
   assert.ok(
@@ -325,7 +415,70 @@ async function mobile() {
   await page.locator('#retry').tap();
   await step(page);
   assert.equal((await state(page))[1], 360);
+  await touch('Start', [1, 1]);
+  await check(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await check(0);
+  assert.equal((await state(page))[16], 1);
+  await touch('End');
+  await page.locator('#pause').tap();
+  await check(0);
   await page.close();
+}
+async function slides(base, movie = false) {
+  const p = await open(800, 450);
+  await p.goto(base);
+  await ready(p);
+  await quality(p, 'Fine');
+  const name = base === route ? 'drift' : 'before';
+  const trace = [];
+  await p.keyboard.down('w');
+  await step(p, 13, 250);
+  await step(p, 8, 250);
+  const frames = folder + name + '/';
+  if (movie) await mkdir(frames, { recursive: true });
+  for (let i = 0; i < 52; i++) {
+    if (i === 3) {
+      await p.keyboard.down('d');
+      await p.keyboard.down('Space');
+    }
+    if (i === 14) {
+      await p.keyboard.up('Space');
+      await p.keyboard.up('d');
+    }
+    if (i === 29) await p.keyboard.down('a');
+    await step(p, 1, 50);
+    const row = await p.evaluate(() => {
+      const s = game.state;
+      return [game.input, s[5], s[6], s[8], s[13], game.info.marks, game.info.puffs];
+    });
+    trace.push(row);
+    if (movie && i === 13 && name === 'drift') {
+      await p.evaluate(() => present());
+      await p.screenshot({
+        path: folder + 'drift-preview.jpg',
+        quality: 94,
+        style: 'main,header{visibility:hidden}',
+      });
+    }
+    if (movie || [2, 6, 10, 13, 16, 21, 30, 37, 42, 49].includes(i))
+      await shot(p, movie ? name + '/' + String(i).padStart(3, '0') : name + '-' + i);
+  }
+  if (base === route) {
+    assert.equal(trace[2][6], 0);
+    assert.ok(trace[13][0] === 25 && trace[13][3] < -4 && trace[13][5] > 0);
+    assert.ok(trace.some((r) => r[4] && r[6]));
+    await p.keyboard.press('r');
+    await step(p);
+    assert.deepEqual(await p.evaluate(() => [game.info.marks, game.info.puffs]), [0, 0]);
+  }
+  await writeFile(folder + name + '.json', JSON.stringify(trace));
+  await p.close();
 }
 async function realtime() {
   // Also exercise ordinary RAF scheduling without the replay clock.
@@ -411,7 +564,8 @@ function percentiles(a) {
 }
 async function measure(w, h, qualityName, all) {
   const page = await open(w, h, qualityName === 'Auto');
-  await page.goto(route + '?benchmark');
+  const base = process.argv.includes('--baseline') ? url + 'baseline/' : route;
+  await page.goto(base + '?benchmark');
   const [, wasmBytes] = await ready(page);
   await quality(page, qualityName);
   await page.evaluate((all) => {
@@ -445,7 +599,11 @@ async function measure(w, h, qualityName, all) {
   };
 }
 try {
-  if (demo) await movie();
+  if (process.argv.includes('--slides')) {
+    await slides(url + 'baseline/', true);
+    await slides(route, true);
+  } else if (process.argv.includes('--mobile')) await mobile();
+  else if (demo) await movie();
   else if (benchmark) {
     const results = [];
     for (const [w, h] of [
@@ -460,11 +618,15 @@ try {
         console.log(JSON.stringify(result));
       }
     }
-    await writeFile(folder + 'benchmark.json', JSON.stringify(results, null, 2));
+    await writeFile(
+      folder + (process.argv.includes('--baseline') ? 'baseline.json' : 'benchmark.json'),
+      JSON.stringify(results, null, 2),
+    );
   } else {
     const result = await desktop();
     console.log(JSON.stringify(result));
     await mobile();
+    await slides(route);
     await realtime();
     await failures();
     await writeFile(folder + 'results.json', JSON.stringify(result, null, 2));

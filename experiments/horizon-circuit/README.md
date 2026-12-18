@@ -1,7 +1,7 @@
 # The Horizon Circuit
 
 Race a 3.25 km coastal loop at sunset. Start from rest after a three-second
-countdown, cross all 24 gates and beat your ghost on the next attempt. [Watch a run](../../docs/horizon-circuit/lap.mp4)
+countdown, cross all 24 gates and beat your ghost on the next attempt. [See the handling comparison](../../docs/horizon-circuit/handling.md)
 or [build the gallery](../../README.md#build-and-run).
 
 ## Driving
@@ -9,16 +9,22 @@ or [build the gallery](../../README.md#build-and-run).
 | Action | Keyboard | Touch |
 | --- | --- | --- |
 | Start and accelerate | W or ↑ | Hold Gas |
-| Steer | A/D or ←/→ | Hold either arrow while using the pedals |
+| Steer | A/D or ←/→ | Slide left, centre or right across the arrows |
 | Brake, then reverse | S or ↓ | Hold Brake |
-| Slide | Space while steering | Use the regular brake for tight turns |
+| Drift | Hold Space while steering | Slide up from Gas to Drift while steering |
 | Pause or resume | P | Pause or Resume |
 | Restart from the grid | R | Retry |
 | Return to the centre of the road | X | Settings → Recover, then Resume |
 | Toggle camera | C | Settings → Camera |
 
-Ease off before the amber chevrons. The orange and cream kerbs separate
-asphalt from loose gravel. A light steering tap usually suffices at speed.
+Keep Gas held through the countdown. Use one thumb for each side. Move the
+steering thumb to the gap to centre the wheels. At about 50 km/h, steer
+and slide the Gas thumb up to kick the tail out. Slide back down for grip
+and steer into the exit. Both positions keep the power on. If the browser
+cancels the whole gesture, lift and press again. Resume after leaving the tab.
+
+Ease off before the amber chevrons if the Brake cue appears. The orange and cream kerbs separate
+asphalt from loose gravel. Brake takes priority when both pedals are held.
 The turquoise posts mark timing planes across the whole road. Barrier
 contacts scrub speed. Driving back through a gate, crossing in the wrong
 orientation, skipping a gate, recovering or reaching ten minutes voids the
@@ -26,7 +32,9 @@ attempt. Retry to clear the penalty. The ghost has no collision shape.
 Settings lets you hide it, choose quality or inspect frame interval,
 resolution and submitted world triangles. The game is silent.
 
-A local personal best is stored under `horizon.inputs.v1`. An asterisk
+A local personal best is stored under `horizon.inputs.v2`. This handling
+revision starts a fresh personal best history. The old `horizon.inputs.v1` data stays
+untouched because its inputs would produce different times and paths. An asterisk
 means the browser couldn't save it. The record still works in this tab.
 An invalid or incompatible recording is ignored. No network account or
 service is involved. A secure context with WebGPU and WebAssembly is
@@ -34,7 +42,12 @@ required. A lost device needs a page reload.
 
 ## How it works
 
-1. [main.js](site/main.js) merges pointer IDs and key codes into five bits.
+1. [main.js](site/main.js) merges independent keyboard and captured pointer
+   states into five bits. A finger owns its initial zone. Crossing the
+   steering pad's 20 px neutral band switches direction. The Gas zone
+   adds drift above the seam with 4 px of hysteresis. A release, capture
+   loss or cancellation removes only that pointer. Held colours reflect
+   the union of live sources, including other fingers on the same pedal.
    Blur and tab hiding release them and pause the clock. The next active
    frame establishes a fresh timestamp. Settings pauses an active race.
 2. [race.rs](src/race.rs) consumes an accumulator in 1/120 s steps.
@@ -50,19 +63,22 @@ required. A lost device needs a page reload.
    recovery point and chase camera. The camera samples behind and ahead,
    limits lateral displacement inside the barriers and partly follows yaw.
    Its elevation follows the road even at a crest.
-4. The bicycle model uses metres, seconds and radians. Front and rear slip
-   angles depend on lateral speed, wheelbase and yaw rate. The tyres share
-   their acceleration budget between longitudinal demand and cornering.
-   Steering authority falls with speed. The handbrake reduces rear grip.
-   Power falls with speed against quadratic drag and rolling resistance.
-   Gravity acts along grade and bank. Body pitch and roll follow filtered
-   acceleration. Wheels follow the surface, with steering and spin in WGSL.
-   This models continuous contact and has no jumps or independent spring travel.
-5. Integrate velocity in the car frame, rotate into track coordinates
+4. The arcade model integrates signed ground speed, travel direction and
+   body slip separately. Steering lock falls as `0.44 / (1 + 0.058 |v|)`
+   radians. Demand ramps at 10/s and unwinds at 21/s. A 12 m minimum
+   radius, a falling yaw limit and a 24 m/s² lateral budget (12 on gravel)
+   bound the turn rate, filtered at 16/s. Drift ramps from 7 to 14 m/s,
+   raises the turn limit by up to 24% and targets up to 0.34 rad of slip
+   at a maximum change of 1.35 rad/s. Cornering and slip cost thrust.
+   The front wheels countersteer and the camera mostly follows travel.
+   The model does not steer towards the road. Pitch and roll follow
+   acceleration and wheel spin follows distance.
+5. Rotate the velocity into track coordinates using heading minus slip
    and divide tangential displacement by `1 − curvature × offset`.
    This lets a driver cut a tighter line. The rails bound the entire road
    coordinate strip. Each step constrains the projected chassis extent,
-   damps tangential velocity and reflects the outward component. The car
+   reflects outward speed and charges a tangential penalty proportional
+   to impact speed. A short separation prevents repeated loss on contact. The car
    cannot jump to a nearby part of the circuit. The signed interval swept
    each step must cross only the expected next gate in the forward direction.
    A normal tick travels under one metre. Gate spacing exceeds 135 m.
@@ -87,13 +103,16 @@ required. A lost device needs a page reload.
    local rail planes and sample a moving mountain envelope and sky. Individual
    reflected trees and reflected vehicles are absent. The road has a sheen
    but there is no hidden wet-grip state.
+9. [effects.rs](src/effects.rs) samples rear-wheel contacts at 40 Hz
+   in two bounded queues. One optional instanced draw expands the live
+   segments and billboards. The ghost emits nothing. See the
+   [measurements and rendering notes](../../docs/horizon-circuit/handling.md).
 
 Auto targets up to 1.25 million pixels and adjusts linear resolution every
 60 active samples between 55% and 100% of that budget. It switches from
 4× MSAA to single sampling below 85%. Eco caps at 440,000 pixels, Fine at
 2,304,000 with 4× MSAA. All tiers use derivative-filtered stripes and
-attenuate grain at distance. There is no temporal history to invalidate on
-a reset, collision, camera cut or resize. Fine reduces silhouette stair-steps.
+attenuate grain at distance. Retry and recovery clear the world-space trails. Camera cuts and resize keep them. Fine reduces silhouette stair-steps.
 See [measured tradeoffs and limitations](../../docs/horizon-circuit/README.md).
 
 ## Research and credits

@@ -10,9 +10,10 @@ pub struct Car {
     pub s: f32,
     pub x: f32,
     pub heading: f32, // relative to road tangent
-    pub speed: f32,
+    pub speed: f32,   // signed ground speed
+    pub slip: f32,    // body heading minus travel direction
     pub side: f32,
-    pub yaw_rate: f32,
+    pub yaw_rate: f32, // rate of turn of the velocity vector
     pub steer: f32,
     pub spin: f32,
     pub roll: f32,
@@ -26,6 +27,7 @@ impl Car {
             s: lerp(self.s, b.s),
             x: lerp(self.x, b.x),
             heading: self.heading + angle(b.heading - self.heading) * t,
+            slip: lerp(self.slip, b.slip),
             spin: lerp(self.spin, b.spin),
             steer: lerp(self.steer, b.steer),
             roll: lerp(self.roll, b.roll),
@@ -36,70 +38,71 @@ impl Car {
     fn step(&mut self, track: &Track, input: u8) {
         let road = track.sample(self.s);
         let gravel = self.x.abs() > ROAD;
-        let (u, v) = (self.speed, self.side);
-        let (sn, cs) = self.heading.sin_cos();
+        let u = self.speed;
+        let speed = u.abs();
+        let travel = self.heading - self.slip;
+        let (sn, cs) = travel.sin_cos();
         let steering = ((input >> 3) & 1) as f32 - ((input >> 2) & 1) as f32;
-        self.steer += (steering * 0.51 / (1. + 0.006 * u * u) - self.steer) * DT * 10.;
-        // Dynamic bicycle. Forces divided by mass, 2.7 m wheelbase, equal axle loads.
-        // Static friction holds a stopped car on a bank. Tiny lateral creep
-        // at the line must never count as a reverse gate crossing.
-        if input & 3 == 0 && u.abs() < 0.02 && v.abs() < 0.04 && self.yaw_rate.abs() < 0.01 {
-            self.speed = 0.;
-            self.side = 0.;
-            self.yaw_rate = 0.;
-            self.roll *= 0.9;
-            self.pitch *= 0.9;
-            self.hit = (self.hit - DT).max(0.);
-            return;
-        }
-        let brake = input & 2 != 0;
-        let drift = input & 16 != 0;
-        let drive = if brake {
+        // Shape digital steering before applying the tyre acceleration limit.
+        // Release and reversals should settle faster than turn-in.
+        let lock = 0.44 / (1. + 0.058 * speed);
+        let rate = if self.steer * steering <= 0. {
+            21.
+        } else {
+            10.
+        };
+        self.steer += (steering * lock - self.steer) * DT * rate;
+        let wheel = (self.steer / lock).clamp(-1., 1.);
+        let slide = if input & 16 != 0 && !gravel {
+            ((u - 7.) / 7.).clamp(0., 1.)
+        } else {
+            0.
+        };
+        // Arcade bicycle: limit curvature at parking speed, yaw in the
+        // midrange and lateral acceleration at racing speed. No course following.
+        let grip = if gravel { 12. } else { 24. };
+        let yaw = (speed / 12.)
+            .min(0.66 - speed * 0.004)
+            .min(grip / speed.max(1.));
+        let target = wheel * u.signum() * yaw * (1. + slide * 0.24);
+        self.yaw_rate += DT * 16. * (target - self.yaw_rate);
+        let turn = self.yaw_rate * DT;
+        // The chassis rotates into a slide while the rear axle steps out.
+        // Countersteering unwinds it before the next change of direction.
+        let slip = wheel * slide * 0.34;
+        self.slip += DT * ((slip - self.slip) * 8.).clamp(-1.35, 1.35);
+        let drive = if input & 2 != 0 {
             if u > 0.02 {
-                -(u / DT).min(12.)
+                -(u / DT).min(15.)
             } else if u > -8. {
                 -4.
             } else {
                 0.
             }
         } else if input & 1 != 0 {
-            9.2 / (1. + 0.016 * u.abs())
+            10. / (1. + 0.016 * speed)
         } else {
             0.
         };
-        let grip = if gravel { 6.0 } else { 15.5 };
-        let thrust =
-            (drive - if drift { u.signum() * 3.0 } else { 0. }).clamp(-grip * 0.92, grip * 0.92);
-        let lateral = (grip * grip - thrust * thrust).sqrt() * 0.5;
-        let slip = |side: f32| side.atan2(u.abs().max(4.));
-        let front = ((self.steer * (u / 4.).clamp(-1., 1.) - slip(v + 1.35 * self.yaw_rate)) * 84.)
-            .clamp(-lateral, lateral);
-        let rear_limit = if drift { lateral * 0.48 } else { lateral };
-        let rear = (-96. * slip(v - 1.35 * self.yaw_rate)).clamp(-rear_limit, rear_limit);
-        self.yaw_rate +=
-            DT * ((front - rear) * 1.35 / 1.9 - self.yaw_rate * (1.1 + 0.09 * u.abs()));
-        let drag = 0.00145 * u * u.abs() + if gravel { 0.31 * u } else { 0.012 * u };
-        let ax =
-            thrust - drag - front * self.steer.sin() - 9.81 * (cs * road.grade + sn * road.bank);
-        let ay = rear + front * self.steer.cos() - 9.81 * (cs * road.bank - sn * road.grade);
-        let du = u + ax * DT;
+        let ay = u * self.yaw_rate;
+        let drag = 0.00155 * speed + if gravel { 0.22 } else { 0.012 };
+        let ax = drive - drag * u - 9.81 * (cs * road.grade + sn * road.bank);
         let rolling = if input & 3 == 0 { 1.65 } else { 0.22 };
-        let du = du.signum() * (du.abs() - DT * rolling).max(0.);
-        let dv = v + ay * DT;
-        // Rotate velocity into the new body frame without adding kinetic energy.
-        let turn = self.yaw_rate * DT;
-        let (sin, cos) = turn.sin_cos();
-        self.speed = (du * cos + dv * sin).clamp(-12., 62.);
-        self.side = (dv * cos - du * sin).clamp(-45., 45.);
+        let scrub = ay.abs() * (0.055 + self.slip.abs() * 0.27);
+        let du = u + ax * DT;
+        self.speed = du.signum() * (du.abs() - DT * (rolling + scrub)).clamp(0., 62.);
+        if speed < 0.02 && input & 3 == 0 {
+            self.speed = 0.;
+        }
         self.spin += DT * self.speed / 0.35;
         self.pitch += DT * 8. * (0.003 * ax - self.pitch);
-        self.roll += DT * 9. * (0.004 * ay - self.roll);
-        let along = du * cs - dv * sn;
-        let across = du * sn + dv * cs;
+        self.roll += DT * 9. * (0.003 * ay - self.roll);
+        let along = self.speed * cs;
+        let across = self.speed * sn;
         // Frenet metric compensates for the shorter inside line.
         self.s += DT * along / (1. - road.curve * self.x);
         self.x += DT * across;
-        self.heading = angle(self.heading + turn + road.yaw - track.sample(self.s).yaw);
+        self.heading = angle(travel + turn + self.slip + road.yaw - track.sample(self.s).yaw);
         self.hit = (self.hit - DT).max(0.);
         let clearance =
             |angle: f32| WALL - 1.12 * angle.cos().abs() - 2.35 * angle.sin().abs() - 0.09;
@@ -107,16 +110,21 @@ impl Car {
         if self.x.abs() > edge {
             let sign = self.x.signum();
 
-            // Resolve against continuous rails, lose tangential speed and straighten.
+            // Reflect the outward component once. Leave space to steer
+            // clear and charge for impact strength, not each tick at the rail.
+            let impact = (across * sign).max(0.);
+            let rebound = -sign * (0.24 * impact + 0.045 * along.abs());
+            let tangent = along * (1. - 0.18 * (impact / 20.).min(1.));
             self.hit = 0.5;
-            self.heading *= 0.68;
-            self.x = sign * edge.min(clearance(self.heading));
-            self.yaw_rate *= 0.3;
-            let bounce = -sign * (across * sign).max(0.) * 0.19;
-            let tangent = along * 0.83;
-            self.speed = tangent * self.heading.cos() + bounce * self.heading.sin();
-            self.side = bounce * self.heading.cos() - tangent * self.heading.sin();
+            self.slip = 0.;
+            self.yaw_rate = 0.;
+            self.steer *= 0.25;
+            let direction = self.speed.signum();
+            self.speed = direction * tangent.hypot(rebound).min(self.speed.abs());
+            self.heading = (rebound * direction).atan2(tangent * direction);
+            self.x = sign * (edge.min(clearance(self.heading)) - 0.18);
         }
+        self.side = -self.speed * self.slip.sin();
     }
 }
 #[derive(Default)]
@@ -205,6 +213,7 @@ impl Record {
 }
 pub struct Race {
     pub track: Track,
+    pub effects: crate::effects::Effects,
     pub lap: Lap,
     pub best: Record,
     pub wait: usize,
@@ -216,6 +225,7 @@ impl Race {
     pub fn new() -> Self {
         Self {
             track: Track::new(),
+            effects: Default::default(),
             lap: Lap::default(),
             best: Record::default(),
             wait: WAIT,
@@ -226,6 +236,7 @@ impl Race {
     }
     pub fn retry(&mut self) {
         self.lap = Lap::default();
+        self.effects = Default::default();
         self.wait = WAIT;
         self.paused = false;
         self.improved = false;
@@ -243,6 +254,7 @@ impl Race {
                 continue;
             }
             self.lap.step(&self.track, input);
+            self.effects.step(&self.lap, &self.track);
             if self.lap.finished {
                 if !self.lap.invalid
                     && (self.best.inputs.is_empty() || self.lap.ticks < self.best.inputs.len())

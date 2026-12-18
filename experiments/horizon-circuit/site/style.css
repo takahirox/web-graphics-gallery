@@ -19,6 +19,9 @@ body {
   --top: max(14px, env(safe-area-inset-top));
   --bottom: max(14px, env(safe-area-inset-bottom));
 }
+canvas:focus {
+  outline: none;
+}
 canvas,
 main {
   position: fixed;
@@ -184,26 +187,47 @@ output {
   right: var(--pad);
   gap: 6px;
   display: none;
+  align-items: flex-end;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#steering,
+#throttle {
+  display: flex;
+  pointer-events: auto;
+  gap: 4px;
+  touch-action: none;
+}
+#steering {
+  margin-right: auto;
+  gap: 10px;
+}
+#throttle {
+  flex-direction: column;
 }
 #touch button {
   pointer-events: auto;
-  width: min(19vw, 95px);
-  height: clamp(62px, 16vh, 98px);
+  width: min(19vw, 98px);
+  height: clamp(58px, 15vh, 88px);
   font-size: 16px;
-  background: #10172891;
+  background: #101728ae;
   touch-action: none;
-  -webkit-touch-callout: none;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
-#touch button:nth-child(-n + 2) {
+#steering button {
   font-size: 44px;
 }
-#touch button:nth-child(3) {
-  margin-left: auto;
+#throttle button {
+  background: #005d62ce;
 }
-#touch button:last-child {
-  background: #005d62ad;
+#throttle [data-bit='17'] {
+  height: 44px;
+  font-size: 14px;
+  background: #502439ce;
 }
-#touch button.down {
+#touch button.down,
+#throttle button.down {
   background: #f9bf70;
   color: #15213b;
 }
@@ -221,7 +245,7 @@ output {
   }
   #speed,
   #route {
-    bottom: calc(var(--bottom) + clamp(62px, 16vh, 98px) + 6px);
+    bottom: calc(var(--bottom) + clamp(58px, 15vh, 88px) + 54px);
     padding: 6px 10px;
   }
   #km {

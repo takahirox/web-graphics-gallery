@@ -1,3 +1,4 @@
+mod effects;
 mod mesh;
 mod race;
 #[cfg(test)]
@@ -16,6 +17,8 @@ struct Scene {
     uniforms: [[f32; 4]; 16],
     hud: [f32; 24],
     scratch: Vec<u8>,
+    instances: Vec<effects::Instance>,
+    marks: usize,
 }
 fn vec4([x, y, z]: V, w: f32) -> [f32; 4] {
     [x, y, z, w]
@@ -28,7 +31,7 @@ fn pose(track: &Track, c: Car) -> [[f32; 4]; 4] {
     let right = unit(cross(up, forward));
     [
         vec4(f.at(c.x, 0.018, 0.), c.spin),
-        vec4(right, c.steer),
+        vec4(right, c.steer - 0.85 * c.slip),
         vec4(up, c.roll),
         vec4(forward, c.pitch),
     ]
@@ -46,17 +49,21 @@ impl Scene {
         if let Some(c) = ghost {
             u[8..12].copy_from_slice(&pose(&r.track, c))
         }
-        let near = view == 1;
+        let near = view & 1 != 0;
+        let low = view & 2 != 0;
+        self.marks = r.effects.pack(&mut self.instances, time / HZ as f32, low);
+        u[13][0] = if low { 0.8 } else { 1.2 };
+        let look = (car.heading - car.slip * 0.82).sin();
         let distance = if near {
             4.95
         } else {
             7.65 + car.speed.abs() * 0.018
         };
         let height = if near { 1.65 } else { 2.76 };
-        let offset = (car.x - car.heading.sin() * distance * 0.47).clamp(-7.4, 7.4);
+        let offset = (car.x - look * distance * 0.47).clamp(-7.4, 7.4);
         let eye = r.track.sample(car.s - distance).at(offset, height, 0.);
         let aim = r.track.sample(car.s + 8.).at(
-            car.x * 0.8 + car.heading.sin() * 3.,
+            car.x * 0.8 + look * 3.,
             if near { 0.98 } else { 0.64 },
             0.,
         );
@@ -103,7 +110,7 @@ impl Scene {
             car.s,
             car.x,
             f.curve,
-            0.,
+            input as f32,
         ];
     }
 }
@@ -141,6 +148,10 @@ pub extern "C" fn buffer(id: u32) -> usize {
         11 => s.hud.as_ptr() as usize,
         12 => r.best.inputs.as_ptr() as usize,
         13 => s.scratch.as_ptr() as usize,
+        14 => s.instances.as_ptr() as usize,
+        15 => s.marks,
+        16 => s.instances.len() - s.marks,
+        17 => (effects::MARKS + effects::PUFFS) * effects::STRIDE,
         _ => 0,
     })
 }
@@ -153,7 +164,10 @@ pub extern "C" fn action(id: u32) {
     game(|r, _| match id {
         1 => r.retry(),
         2 => r.paused = !r.paused,
-        3 if !r.lap.finished && r.wait == 0 => r.lap.recover(&r.track),
+        3 if !r.lap.finished && r.wait == 0 => {
+            r.lap.recover(&r.track);
+            r.effects = effects::Effects::default();
+        }
         _ => (),
     })
 }

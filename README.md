@@ -88,7 +88,9 @@ and [captures and measurements](docs/fluid-laboratory/README.md).
 
 Open [the local circuit](http://127.0.0.1:8080/web-graphics-gallery/horizon-circuit/).
 Hold W, ↑ or Gas through the countdown. Steer with A/D, ←/→ or the touch
-arrows. Brake with S, ↓ or Brake. Pass the turquoise gates and finish under
+arrows. Slide across the steering pad to change direction without lifting.
+Hold Space while turning or slide from Gas up to Drift, then back down
+to straighten out. Brake with S, ↓ or Brake. Pass the turquoise gates and finish under
 the chequered gantry. Retry with R to race your best lap's ghost.
 
 Rust runs the car and race clock at 120 Hz. WebGPU renders the island,
