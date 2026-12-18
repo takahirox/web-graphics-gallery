@@ -31,3 +31,8 @@ cp -R experiments/fluid-laboratory/site/. dist/fluid-laboratory/
   bash ../../scripts/fluid-cargo.sh build --locked --release --target wasm32-unknown-unknown
   cp target/wasm32-unknown-unknown/release/fluid.wasm ../../dist/fluid-laboratory/
 )
+
+mkdir -p dist/horizon-circuit
+cp -R experiments/horizon-circuit/site/. dist/horizon-circuit/
+bash scripts/horizon-cargo.sh build --locked --release --target wasm32-unknown-unknown
+cp experiments/horizon-circuit/target/wasm32-unknown-unknown/release/horizon.wasm dist/horizon-circuit/

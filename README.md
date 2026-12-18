@@ -8,6 +8,8 @@ API, assets and controls.
 
 [![The Fluid Laboratory, water cresting over brass](experiments/fluid-laboratory/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/fluid-laboratory/)
 
+[![The Horizon Circuit, a dusk time trial on a mountain coast](experiments/horizon-circuit/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/horizon-circuit/)
+
 ## Build and run
 
 Use Bash, Git, Python 3, Node.js 26.12.1 with npm, [rustup](https://rustup.rs/)
@@ -82,6 +84,19 @@ Use Stats for actual dimensions, step count and frame interval.
 See the [implementation notes](experiments/fluid-laboratory/README.md)
 and [captures and measurements](docs/fluid-laboratory/README.md).
 
+## The Horizon Circuit
+
+Open [the local circuit](http://127.0.0.1:8080/web-graphics-gallery/horizon-circuit/).
+Hold W, ↑ or Gas through the countdown. Steer with A/D, ←/→ or the touch
+arrows. Brake with S, ↓ or Brake. Pass the turquoise gates and finish under
+the chequered gantry. Retry with R to race your best lap's ghost.
+
+Rust runs the car and race clock at 120 Hz. WebGPU renders the island,
+car and sea. See the [driving guide and research](experiments/horizon-circuit/README.md)
+and [complete lap, captures and measurements](docs/horizon-circuit/README.md).
+Run `npm run test:horizon` and `npm run benchmark:horizon` after building.
+Both write to `evidence/horizon/`.
+
 ## Add an experiment
 
 1. Give the experiment a unique directory under `experiments/`. Keep source
@@ -127,6 +142,7 @@ URL and run the same browser suite against it, keeping the trailing slash.
 ```bash
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/browser.js
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/fluid.js
+GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/horizon.js
 ```
 
 Record the run URL, merged SHA, actual deployed URL, screenshots and results
