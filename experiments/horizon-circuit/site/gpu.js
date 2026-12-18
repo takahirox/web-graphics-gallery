@@ -1,4 +1,4 @@
-// One immutable upload per mesh. The only streaming data is the camera and two poses.
+// One immutable upload per mesh. Stream poses and a bounded batch of tyre contacts.
 export async function renderer(canvas, wasm, fail, measure) {
   if (!navigator.gpu)
     throw Error('WebGPU is unavailable. Use a compatible browser on HTTPS or localhost.');
@@ -53,20 +53,40 @@ export async function renderer(canvas, wasm, fail, measure) {
   async function setup(count) {
     const make = (entryPoint, sky = false) => {
       const target = { format };
-      if (entryPoint === 'phantom')
+      const fx = entryPoint === 'plume';
+      if (entryPoint === 'phantom' || fx)
         target.blend = {
           color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
           alpha: { srcFactor: 'zero', dstFactor: 'one' },
         };
       return device.createRenderPipelineAsync({
         layout: shared,
-        vertex: { module, entryPoint: sky ? 'fullscreen' : 'scene', buffers: sky ? [] : buffers },
+        vertex: fx
+          ? {
+              module,
+              entryPoint: 'trail',
+              buffers: [
+                {
+                  arrayStride: 48,
+                  stepMode: 'instance',
+                  attributes: [0, 1, 2].map((shaderLocation) => ({
+                    format: 'float32x4',
+                    shaderLocation,
+                    offset: shaderLocation * 16,
+                  })),
+                },
+              ],
+            }
+          : { module, entryPoint: sky ? 'fullscreen' : 'scene', buffers: sky ? [] : buffers },
         fragment: { module, entryPoint, targets: [target] },
         multisample: { count },
-        depthStencil,
+        depthStencil: fx ? { ...depthStencil, depthWriteEnabled: false } : depthStencil,
       });
     };
-    pipelines.set(count, await Promise.all([make('shade'), make('ocean', true), make('phantom')]));
+    pipelines.set(
+      count,
+      await Promise.all([make('shade'), make('ocean', true), make('phantom'), make('plume')]),
+    );
   }
   await Promise.all([setup(1), setup(4)]);
   const { buffer, memory } = wasm;
@@ -84,6 +104,11 @@ export async function renderer(canvas, wasm, fail, measure) {
   const coupe = upload(4, 48, GPUBufferUsage.VERTEX),
     carIndices = upload(6, 4, GPUBufferUsage.INDEX);
   const chunks = new Float32Array(memory.buffer, buffer(8), buffer(9) * 8).slice();
+  const fxBytes = buffer(17);
+  const trails = device.createBuffer({
+    size: fxBytes,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
   const uniform = device.createBuffer({
     size: 256,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -147,6 +172,7 @@ export async function renderer(canvas, wasm, fail, measure) {
     vendor: adapter.info.vendor,
     architecture: adapter.info.architecture,
     meshBytes,
+    fxBytes,
     gpu: [],
   };
   function resize(w, h, count) {
@@ -158,12 +184,17 @@ export async function renderer(canvas, wasm, fail, measure) {
     samples = count;
     depth = texture([w, h], 'depth24plus', count);
     color = count > 1 ? texture([w, h], format, count) : null;
-    info.bytes = meshBytes + 2048 ** 2 * 4 + 4 * w * h * (1 + count + (color ? count : 0));
+    info.bytes =
+      meshBytes + fxBytes + 2048 ** 2 * 4 + 4 * w * h * (1 + count + (color ? count : 0));
     Object.assign(info, { w, h, samples });
   }
   function draw(ghost, all = false) {
     const data = new Float32Array(memory.buffer, buffer(10), 64);
     device.queue.writeBuffer(uniform, 0, data);
+    info.marks = buffer(15);
+    info.puffs = buffer(16);
+    const count = info.marks + info.puffs;
+    if (count) device.queue.writeBuffer(trails, 0, memory.buffer, buffer(14), count * 48);
     const encoder = device.createCommandEncoder();
     const view = ctx.getCurrentTexture().createView();
     const timing = timed && read.mapState === 'unmapped';
@@ -182,7 +213,7 @@ export async function renderer(canvas, wasm, fail, measure) {
         ? { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
         : undefined,
     });
-    const [solid, sky, phantom] = pipelines.get(samples);
+    const [solid, sky, phantom, plume] = pipelines.get(samples);
     pass.setBindGroup(0, group);
     pass.setPipeline(solid);
     pass.setVertexBuffer(0, coupe);
@@ -218,6 +249,11 @@ export async function renderer(canvas, wasm, fail, measure) {
       pass.setVertexBuffer(0, coupe);
       pass.setIndexBuffer(carIndices, 'uint32');
       pass.drawIndexed(buffer(7), 1, 0, 0, 1);
+    }
+    if (count) {
+      pass.setPipeline(plume);
+      pass.setVertexBuffer(0, trails);
+      pass.draw(6, count);
     }
     pass.end();
     if (timing) {

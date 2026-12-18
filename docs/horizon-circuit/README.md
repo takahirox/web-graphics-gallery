@@ -1,6 +1,13 @@
 # The Horizon Circuit • validation notebook
 
-[Watch the time trial and ghost attempt](lap.mp4) · [Driving guide and implementation](../../experiments/horizon-circuit/README.md)
+[Current controls, comparison video and measurements for #19](handling.md)
+
+## Original release (#17)
+
+The captures, timing and measurements below describe the original handling.
+Use revision `e8a85a0` to reproduce these historical results.
+
+[Watch the original time trial and ghost attempt](lap.mp4) · [Driving guide and implementation](../../experiments/horizon-circuit/README.md)
 
 ![The grid above the sea at dusk](start.jpg)
 
