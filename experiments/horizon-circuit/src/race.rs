@@ -178,7 +178,7 @@ impl Lap {
             self.recover(track);
             return;
         }
-        if self.ticks % 6 == 0 && !self.invalid {
+        if self.ticks.is_multiple_of(6) && !self.invalid {
             self.poses.push(self.car)
         }
         if !self.invalid {

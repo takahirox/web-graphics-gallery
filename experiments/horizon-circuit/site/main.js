@@ -88,30 +88,38 @@ const clock = (ticks) => {
   );
 };
 function feedback(s) {
-  if (paused) return 'Paused · Resume to drive';
-  if (!started) return 'Hold ↑, W or Gas to start';
+  if (paused) return 'Paused';
+  if (!started)
+    return matchMedia('(any-pointer: coarse)').matches ? 'Hold Gas to start' : 'Hold W or ↑ to start';
   if (s.wait) return String(Math.ceil(s.wait / 120));
-  if (s.finished) {
-    const result = s.invalid
-      ? 'Invalid lap'
-      : (s.improved ? 'New best' : 'Lap complete') + ' · ' + clock(s.ticks);
-    const warning = race.sessionOnly ? '\nSession only · Storage unavailable' : '';
-    return result + warning + '\nRetry to race again';
-  }
-  if (s.invalid) return 'Lap void · Retry for a time';
+  if (!s.finished) return '';
+  if (s.invalid) return 'Invalid lap · Retry';
+  if (!s.improved) return 'Lap complete';
+  const warning = race.sessionOnly ? '\nBest saved in this tab only' : '';
+  return 'New best · ' + clock(s.ticks) + warning;
+}
+// Keep driving cues available to screen readers without covering the road.
+function eventText(s) {
+  if (!started || paused || s.finished || s.wait) return '';
+  if (s.invalid) return 'Invalid lap. Retry to set a time.';
   if (s.hit) return 'Barrier contact';
   if (Math.abs(s.offset) > 6) return 'Loose gravel';
-  if (s.ticks < 90) return 'GO';
   if (Math.abs(s.side) > 1.6) return 'Drifting';
-  return s.speed ** 2 * s.peak > 22 ? 'Brake' : '';
+  if (s.speed ** 2 * s.peak > 22) return 'Brake';
+  return s.ticks < 90 ? 'Go' : '';
 }
 function hud(s) {
-  $('#hint').hidden = started;
+  $('#times').hidden = s.finished && s.improved;
+  $('#speed').hidden = s.finished;
   $('#clock').textContent = clock(s.ticks);
-  $('#best').textContent = s.best ? clock(s.best) + (race.sessionOnly ? ' *' : '') : '—';
+  $('#invalid').hidden = !s.invalid;
+  $('#record').hidden = !s.best;
+  if (s.best) $('#best').textContent = clock(s.best) + (race.sessionOnly ? ' *' : '');
   $('#km').textContent = Math.round(s.speed * 3.6);
-  $('#gates').textContent = 'GATE ' + Math.min(24, s.gates + 1) + ' / 24';
   $('progress').value = Math.max(0, s.progress);
+  $('#notice').classList.toggle('count', started && !paused && !!s.wait);
+  const event = eventText(s);
+  if ($('#events').textContent !== event) $('#events').textContent = event;
   const notice = feedback(s);
   if ($('#notice').textContent !== notice) $('#notice').textContent = notice;
   if (!$('#diagnostics').hidden)
@@ -140,15 +148,19 @@ function action(id) {
   release();
   last = 0;
   dirty = true;
-  $('#pause').textContent = paused ? 'Resume' : 'Pause';
+  const label = paused ? 'Resume' : 'Pause';
+  $('#pause').setAttribute('aria-label', label);
+  $('#pause').title = label + ' (P)';
   if (!paused && (id === 1 || id === 2)) canvas.focus({ preventScroll: true });
 }
 function settings(open) {
   $('#options').hidden = !open;
+  $('#touch').inert = open;
   $('#menu').setAttribute('aria-expanded', String(open));
   if (open) {
     if (started && !paused) action(2);
     else release();
+    $('#quality').focus({ preventScroll: true });
   }
 }
 $('#menu').onclick = () => settings($('#options').hidden);
@@ -186,6 +198,10 @@ window.addEventListener('resize', () => {
   dirty = true;
 });
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && !$('#options').hidden) {
+    $('#close').click();
+    return;
+  }
   if (
     e.ctrlKey ||
     e.metaKey ||
@@ -205,7 +221,6 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyR') $('#retry').click();
     if (e.code === 'KeyC') $('#camera').click();
     if (e.code === 'KeyX') $('#recover').click();
-    if (e.code === 'Escape') settings(false);
   }
 });
 window.addEventListener('keyup', (e) => {

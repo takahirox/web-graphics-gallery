@@ -1,3 +1,4 @@
+import { detailTexture } from './detail.js';
 // One immutable upload per mesh. Stream poses and a bounded batch of tyre contacts.
 export async function renderer(canvas, wasm, fail, measure) {
   if (!navigator.gpu)
@@ -23,6 +24,8 @@ export async function renderer(canvas, wasm, fail, measure) {
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
     ],
   });
@@ -121,11 +124,23 @@ export async function renderer(canvas, wasm, fail, measure) {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | usage,
     });
   const map = texture([2048, 2048], 'depth24plus', 1, GPUTextureUsage.TEXTURE_BINDING);
+  const detail = detailTexture(device);
   const group = device.createBindGroup({
     layout,
     entries: [
       { binding: 0, resource: { buffer: uniform } },
       { binding: 1, resource: map.createView() },
+      { binding: 3, resource: detail.texture.createView() },
+      {
+        binding: 4,
+        resource: device.createSampler({
+          addressModeU: 'repeat',
+          addressModeV: 'repeat',
+          minFilter: 'linear',
+          magFilter: 'linear',
+          mipmapFilter: 'linear',
+        }),
+      },
       {
         binding: 2,
         resource: device.createSampler({
@@ -185,7 +200,7 @@ export async function renderer(canvas, wasm, fail, measure) {
     depth = texture([w, h], 'depth24plus', count);
     color = count > 1 ? texture([w, h], format, count) : null;
     info.bytes =
-      meshBytes + fxBytes + 2048 ** 2 * 4 + 4 * w * h * (1 + count + (color ? count : 0));
+      meshBytes + fxBytes + detail.bytes + 2048 ** 2 * 4 + 4 * w * h * (1 + count + (color ? count : 0));
     Object.assign(info, { w, h, samples });
   }
   function draw(ghost, all = false) {

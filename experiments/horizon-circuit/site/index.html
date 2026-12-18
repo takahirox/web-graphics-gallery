@@ -7,15 +7,28 @@
   <link rel="stylesheet" href="style.css" />
   <canvas tabindex="-1" aria-label="The Horizon Circuit, a coastal time trial"></canvas>
   <header>
-    <a href="../">Gallery</a>
-    <button id="pause">Pause</button>
-    <button id="retry">Retry</button>
-    <button id="menu" aria-expanded="false" aria-controls="options">Settings</button>
+    <a href="../" aria-label="Gallery" title="Gallery">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M11 5l-7 7 7 7M5 12h15"/></svg>
+    </a>
+    <button id="pause" aria-label="Pause" title="Pause (P)">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M8 5v14M16 5v14" stroke-width="4"/>
+        <path d="M6 4l14 8-14 8Z" fill="currentColor"/>
+      </svg>
+    </button>
+    <button id="retry" aria-label="Retry" title="Retry (R)">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/></svg>
+    </button>
+    <button id="menu" aria-label="Settings" title="Settings and controls" aria-expanded="false" aria-controls="options">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
+      </svg>
+    </button>
   </header>
-  <section id="options" hidden>
-    <h1>The Horizon Circuit</h1>
+  <section id="options" aria-labelledby="title" hidden>
+    <h1 id="title">The Horizon Circuit</h1>
     <p>
-      Pass the turquoise posts in order. Brake before the amber arrows. Keep off the loose shoulder.
+      Pass the turquoise posts in order. Brake before the amber arrows. Stay off the loose shoulder. Retry an invalid lap to set a time.
     </p>
     <p>
       Arrows or WASD to drive · Hold brake to reverse · Space to drift · P to pause · R to retry · C
@@ -43,14 +56,15 @@
   <div id="failure" role="alert" hidden></div>
   <main hidden>
     <div id="times">
-      LAP 01 <strong id="clock"></strong><span>BEST <b id="best"></b></span>
-    </div>
-    <div id="route">
-      <span id="gates"></span><progress max="1" aria-label="Lap progress"></progress>
+      <div><strong id="clock" role="timer" aria-label="Lap time"></strong>
+        <span id="invalid" hidden>Invalid</span>
+      </div>
+      <progress max="1" aria-label="Lap progress"></progress>
+      <div id="record" hidden>Best <b id="best"></b></div>
     </div>
     <div id="speed"><strong id="km"></strong> km/h</div>
     <div id="notice" role="status"></div>
-    <div id="hint">WASD / arrows · Space to drift · C camera · P pause · R retry</div>
+    <div id="events" role="status"></div>
     <div id="touch">
       <div id="steering">
         <button data-bit="4" aria-label="Steer left">‹</button>
