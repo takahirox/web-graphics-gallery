@@ -75,7 +75,7 @@ fn identical_controls_at_different_render_rates() {
     let mut reference = None;
     for hz in [10, 24, 30, 60, 120, 144] {
         let mut r = Race::new();
-        for input in [1, 1, 1, 1, 1, 1, 5, 2, 9, 17] {
+        for input in [1, 1, 1, 1, 1, 1, 5, 2, 9, 25] {
             for _ in 0..hz {
                 r.advance(1. / hz as f64, input)
             }
@@ -220,4 +220,118 @@ fn verified_record_and_interpolated_ghost() {
     assert!(other.lap.finished && !other.improved);
     assert!(other.best.ghost(data.len() as f32).is_none());
     assert_eq!(r.lap.car.s, other.lap.car.s);
+}
+
+#[test]
+fn steering_authority_at_racing_speed_and_straight_return() {
+    let t = Track::new();
+    for (input, sign) in [(5, -1.), (9, 1.)] {
+        let mut lap = Lap::default();
+        lap.car.speed = 40.;
+        for _ in 0..18 {
+            lap.step(&t, input);
+        }
+        assert!(lap.car.yaw_rate * sign > 0.29);
+        for _ in 18..60 {
+            lap.step(&t, input);
+        }
+        assert!(lap.car.speed / lap.car.yaw_rate.abs() < 95.);
+        assert!(lap.car.speed > 40.);
+        for _ in 0..26 {
+            lap.step(&t, 1);
+        }
+        assert!(lap.car.yaw_rate.abs() < 0.05 && lap.car.hit == 0.);
+    }
+    let mut lap = Lap::default();
+    for _ in 0..HZ * 3 {
+        lap.step(&t, 1);
+        assert_eq!(
+            (lap.car.yaw_rate, lap.car.side, lap.car.steer),
+            (0., 0., 0.)
+        );
+    }
+    // No steering assist follows the road on the driver's behalf.
+    assert!(lap.car.x.abs() > 0.1);
+}
+
+#[test]
+fn controlled_slide_changes_path_then_regrips() {
+    let t = Track::new();
+    let mut lap = Lap::default();
+    for _ in 0..HZ {
+        lap.step(&t, 24);
+    }
+    assert_eq!((lap.car.s, lap.car.slip, lap.car.yaw_rate), (0., 0., 0.));
+    lap.car.speed = 19.;
+    let mut grip = Lap::default();
+    grip.car = lap.car;
+    for i in 0..72 {
+        lap.step(&t, 25);
+        grip.step(&t, 9);
+        let c = lap.car;
+        assert!(c.slip <= 0.34 && c.yaw_rate.abs() < 0.8);
+        if i > 42 {
+            assert!(c.slip > 0.25 && c.side < -5.);
+        }
+    }
+    assert!(lap.car.x > grip.car.x + 0.15 && lap.car.speed > 19.);
+    for _ in 0..54 {
+        lap.step(&t, 5);
+    }
+    assert!(lap.car.slip < 0.02 && lap.car.yaw_rate < 0. && lap.car.hit == 0.);
+}
+
+#[test]
+fn glancing_contact_releases_the_car() {
+    let t = Track::new();
+    for sign in [-1., 1.] {
+        let mut lap = Lap::default();
+        lap.car.speed = 36.;
+        lap.car.heading = sign * 0.23;
+        lap.car.x = sign * 6.9;
+        lap.step(&t, 1);
+        assert!(lap.car.hit > 0. && lap.car.speed > 28.);
+        for _ in 0..72 {
+            lap.step(&t, 1);
+        }
+        assert!(lap.car.hit == 0. && lap.car.x.abs() < ROAD && lap.car.speed > 27.);
+    }
+}
+
+#[test]
+fn trail_budgets_surfaces_and_expiry() {
+    use crate::effects::*;
+    let mut effects = Effects::default();
+    let mut packed = vec![];
+    let mut lap = Lap::default();
+    let track = Track::new();
+    lap.car.speed = 30.;
+    for i in 0..=240 {
+        lap.ticks = i * 3;
+        lap.car.s += 0.75;
+        effects.step(&lap, &track);
+    }
+    effects.pack(&mut packed, 6., false);
+    assert!(packed.is_empty());
+    lap.car.side = 7.;
+    for i in 241..=480 {
+        lap.ticks = i * 3;
+        lap.car.s += 0.75;
+        effects.step(&lap, &track);
+    }
+    for low in [false, true] {
+        let marks = effects.pack(&mut packed, 12., low);
+        assert_eq!(marks, if low { MARKS / 2 } else { MARKS });
+        let puffs = packed.len() - marks;
+        assert!(puffs > 0 && puffs <= if low { 34 } else { PUFFS });
+        assert!(packed[marks..].iter().all(|p| p[2][3] == 1.));
+    }
+    lap.car.x = 7.1;
+    lap.car.side = 0.;
+    lap.ticks += 3;
+    effects.step(&lap, &track);
+    effects.pack(&mut packed, 12.025, false);
+    assert_eq!(packed.last().unwrap()[2][3], 2.);
+    effects.pack(&mut packed, 17., false);
+    assert!(packed.is_empty());
 }

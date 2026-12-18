@@ -1,7 +1,7 @@
 struct Pose { p: vec4f, x: vec4f, y: vec4f, z: vec4f }
 struct Camera {
   eye: vec4f, right: vec4f, up: vec4f, dir: vec4f,
-  car: Pose, ghost: Pose, drive: vec4f
+  car: Pose, ghost: Pose, drive: vec4f, fx: vec4f
 }
 @group(0) @binding(0) var<uniform> cam: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -208,4 +208,47 @@ fn environment(p:vec3f,r:vec3f,rough:f32)->vec3f {
   let d=distance(cam.ghost.p.xyz,cam.car.p.xyz);
   let rim=1.-abs(dot(normalize(v.n),normalize(cam.eye.xyz-v.p)));
   return vec4f(0.43,0.97,1.,(0.18+0.46*rim)*smoothstep(0.38,2.6,d));
+}
+
+// Contact ribbons first, then translucent plumes. No particle writes depth.
+struct Trail {
+  @builtin(position) clip:vec4f,
+  @location(0) q:vec2f,
+  @location(1) params:vec4f,
+}
+@vertex fn trail(@builtin(vertex_index) i:u32, @location(0) a:vec4f,
+                 @location(1) b:vec4f, @location(2) c:vec4f)->Trail {
+  let q=array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),
+              vec2f(-1,1),vec2f(1,-1),vec2f(1,1))[i];
+  let age=max(0.,cam.up.w-a.w);
+  var p:vec3f;
+  var opacity=b.w;
+  let seed=hash(a.xz);
+  if c.w==0. {
+    p=mix(a.xyz,b.xyz,0.5+0.5*q.y)+c.xyz*q.x*0.15;
+    opacity*=0.72*(1.-smoothstep(3.,4.8,age));
+  } else {
+    let r=(0.29+age*2.45)*(0.84+0.34*seed);
+    p=a.xyz+b.xyz*age+vec3f(0.4*age,0.12+age*(1.1+seed),0.);
+    p+=r*(cam.right.xyz*q.x+cam.up.xyz*q.y*0.82);
+    opacity*=(1.-smoothstep(0.05,cam.fx.x,age))*0.43;
+  }
+  let d=p-cam.eye.xyz;
+  let z=dot(d,cam.dir.xyz);
+  if c.w>0. { opacity*=smoothstep(0.8,2.8,z); }
+  let clip=vec4f(dot(d,cam.right.xyz)*cam.right.w/cam.eye.w,
+                 dot(d,cam.up.xyz)*cam.right.w,z*1.00008-0.16,z);
+  return Trail(clip,q,vec4f(c.w,opacity,age,seed));
+}
+@fragment fn plume(v:Trail)->@location(0) vec4f {
+  let q=v.q;
+  if v.params.x==0. {
+    let tread=(1.-smoothstep(0.72,1.,abs(q.x)))*(0.88+0.12*cos(q.x*17.));
+    return vec4f(0.045,0.034,0.055,tread*v.params.y);
+  }
+  let uv=q*2.7+v.params.w*47.+vec2f(0.,-v.params.z*1.4);
+  let swirl=noise(uv)*0.68+noise(uv*2.5)*0.32;
+  let density=1.-smoothstep(0.,1.,dot(q,q)+0.34*(0.5-swirl));
+  let tint=select(vec3f(0.88,0.84,0.86),vec3f(0.88,0.58,0.34),v.params.x>1.5);
+  return vec4f(tint*(0.92+0.16*swirl),density*v.params.y*(0.43+swirl));
 }

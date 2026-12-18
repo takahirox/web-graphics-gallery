@@ -1,0 +1,136 @@
+{
+  "old": [
+    {
+      "events": [["pointerdown", 2, 339]],
+      "flags": 1,
+      "held": ["1"],
+      "speed": 16.703943252563477,
+      "offset": -0.2611827850341797,
+      "hit": 0
+    },
+    {
+      "events": [["pointerdown", 3, 51]],
+      "flags": 5,
+      "held": ["4", "1"],
+      "speed": 18.297964096069336,
+      "offset": -0.6019485592842102,
+      "hit": 0
+    },
+    {
+      "events": [["pointermove", 3, 131]],
+      "flags": 5,
+      "held": ["4", "1"],
+      "speed": 19.731901168823242,
+      "offset": -1.6087555885314941,
+      "hit": 0
+    },
+    {
+      "events": [
+        ["pointerup", 3, 131],
+        ["lostpointercapture", 3, 131]
+      ],
+      "flags": 1,
+      "held": ["1"],
+      "speed": 21.284812927246094,
+      "offset": -3.3311662673950195,
+      "hit": 0
+    },
+    {
+      "events": [["pointerdown", 4, 131]],
+      "flags": 9,
+      "held": ["8", "1"],
+      "speed": 22.780620574951172,
+      "offset": -5.315686225891113,
+      "hit": 0
+    },
+    {
+      "events": [
+        ["pointerup", 2, 339],
+        ["lostpointercapture", 2, 339]
+      ],
+      "flags": 8,
+      "held": ["8"],
+      "speed": 16.701183319091797,
+      "offset": -6.806396484375,
+      "hit": 0.49166667461395264
+    },
+    {
+      "events": [
+        ["pointerup", 4, 131],
+        ["lostpointercapture", 4, 131]
+      ],
+      "flags": 0,
+      "held": [],
+      "speed": 15.248039245605469,
+      "offset": -6.727186679840088,
+      "hit": 0.24166689813137054
+    }
+  ],
+  "new": [
+    {
+      "events": [["pointerdown", 2, 339]],
+      "flags": 1,
+      "held": ["1"],
+      "speed": 17.88487434387207,
+      "offset": -0.3190286159515381,
+      "hit": 0
+    },
+    {
+      "events": [["pointerdown", 3, 51]],
+      "flags": 5,
+      "held": ["4", "1"],
+      "speed": 19.66910743713379,
+      "offset": -0.6034876704216003,
+      "hit": 0
+    },
+    {
+      "events": [["pointermove", 3, 135]],
+      "flags": 9,
+      "held": ["8", "1"],
+      "speed": 21.38375473022461,
+      "offset": -1.2325525283813477,
+      "hit": 0
+    },
+    {
+      "events": [
+        ["pointerup", 3, 135],
+        ["lostpointercapture", 3, 135]
+      ],
+      "flags": 1,
+      "held": ["1"],
+      "speed": 23.05860710144043,
+      "offset": -1.579218864440918,
+      "hit": 0
+    },
+    {
+      "events": [["pointerdown", 4, 135]],
+      "flags": 9,
+      "held": ["8", "1"],
+      "speed": 24.630002975463867,
+      "offset": -1.7584178447723389,
+      "hit": 0
+    },
+    {
+      "events": [
+        ["pointerup", 2, 339],
+        ["lostpointercapture", 2, 339]
+      ],
+      "flags": 8,
+      "held": ["8"],
+      "speed": 23.94190788269043,
+      "offset": -1.297180414199829,
+      "hit": 0
+    },
+    {
+      "events": [
+        ["pointerup", 4, 135],
+        ["lostpointercapture", 4, 135]
+      ],
+      "flags": 0,
+      "held": [],
+      "speed": 23.379552841186523,
+      "offset": -0.22871455550193787,
+      "hit": 0
+    }
+  ]
+}

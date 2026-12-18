@@ -1,6 +1,6 @@
 import { renderer } from './gpu.js';
 const $ = (selector) => document.querySelector(selector);
-const storageKey = 'horizon.inputs.v1';
+const storageKey = 'horizon.inputs.v2';
 const keys = {
   ArrowUp: 1,
   KeyW: 1,
@@ -13,6 +13,21 @@ const keys = {
   Space: 16,
 };
 const pressed = new Map();
+const contacts = new Map();
+const buttons = [...document.querySelectorAll('[data-bit]')];
+function inputFlags() {
+  let input = 0;
+  for (const bit of pressed.values()) input |= bit;
+  for (const contact of contacts.values()) input |= contact.bit;
+  return input;
+}
+function highlight() {
+  const flags = inputFlags();
+  for (const button of buttons) {
+    const bit = Number(button.dataset.bit);
+    button.classList.toggle('down', (flags & bit) === bit);
+  }
+}
 const canvas = $('canvas');
 let wasm,
   gpu,
@@ -30,7 +45,8 @@ let mean = 16,
 export const race = {};
 function release() {
   pressed.clear();
-  document.querySelectorAll('.down').forEach((b) => b.classList.remove('down'));
+  contacts.clear();
+  highlight();
 }
 function fail(message) {
   failed = true;
@@ -86,7 +102,8 @@ function feedback(s) {
   if (s.hit) return 'Barrier contact';
   if (Math.abs(s.offset) > 6) return 'Loose gravel';
   if (s.ticks < 90) return 'GO';
-  return s.speed ** 2 * s.peak > 14 ? 'Brake' : '';
+  if (Math.abs(s.side) > 1.6) return 'Drifting';
+  return s.speed ** 2 * s.peak > 22 ? 'Brake' : '';
 }
 function hud(s) {
   $('#hint').hidden = started;
@@ -129,7 +146,10 @@ function action(id) {
 function settings(open) {
   $('#options').hidden = !open;
   $('#menu').setAttribute('aria-expanded', String(open));
-  if (open && started && !paused) action(2);
+  if (open) {
+    if (started && !paused) action(2);
+    else release();
+  }
 }
 $('#menu').onclick = () => settings($('#options').hidden);
 $('#close').onclick = () => {
@@ -176,7 +196,10 @@ window.addEventListener('keydown', (e) => {
     return;
   if (keys[e.code]) {
     e.preventDefault();
-    if (!e.repeat) pressed.set(e.code, keys[e.code]);
+    if (!e.repeat && driving()) {
+      pressed.set(e.code, keys[e.code]);
+      highlight();
+    }
   } else if (!e.repeat) {
     if (e.code === 'KeyP') $('#pause').click();
     if (e.code === 'KeyR') $('#retry').click();
@@ -185,30 +208,69 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') settings(false);
   }
 });
-window.addEventListener('keyup', (e) => pressed.delete(e.code));
-for (const button of document.querySelectorAll('[data-bit]')) {
-  button.oncontextmenu = (e) => e.preventDefault();
-  button.onpointerdown = (e) => {
-    e.preventDefault();
-    button.setPointerCapture(e.pointerId);
-    pressed.set(e.pointerId, Number(button.dataset.bit));
-    button.classList.add('down');
-  };
-  button.onpointerup =
-    button.onpointercancel =
-    button.onlostpointercapture =
-      (e) => {
-        pressed.delete(e.pointerId);
-        if (![...pressed.values()].includes(Number(button.dataset.bit)))
-          button.classList.remove('down');
-      };
+window.addEventListener('keyup', (e) => {
+  if (pressed.delete(e.code)) highlight();
+});
+function driving() {
+  return ready && !failed && !paused && !race.telemetry?.finished && $('#options').hidden;
 }
+// A contact owns a zone until its own terminal event. Only the steering
+// zone has a neutral band. A wandering Gas thumb never becomes Brake.
+function move(contact, e) {
+  if (contact.zone === 'steering') {
+    const rect = $('#steering').getBoundingClientRect();
+    const dx = e.clientX - rect.left - rect.width / 2;
+    contact.bit = Math.abs(dx) < 10 ? 0 : dx < 0 ? 4 : 8;
+  } else if (contact.zone === 'throttle') {
+    const split = $('[data-bit="1"]').getBoundingClientRect().top - 2;
+    // Small hysteresis at the seam prevents flicker.
+    const margin = contact.bit === 17 ? 4 : -4;
+    contact.bit = e.clientY < split + margin ? 17 : 1;
+  }
+  highlight();
+}
+const touch = $('#touch');
+touch.oncontextmenu = (e) => e.preventDefault();
+touch.onpointerdown = (e) => {
+  if (e.button !== 0 || !driving()) return;
+  e.preventDefault();
+  const button = e.target.closest('button');
+  const zone = e.target.closest('#steering,#throttle')?.id;
+  const contact = { zone, bit: Number(button?.dataset.bit || 0), owner: e.target };
+  contacts.set(e.pointerId, contact);
+  // Window listeners also handle a pointer ending outside the pad when
+  // capture is unavailable or the active pointer has already gone away.
+  try {
+    e.target.setPointerCapture(e.pointerId);
+  } catch {
+    // Leave the matching up/cancel listener in charge.
+  }
+  move(contact, e);
+};
+window.addEventListener('pointermove', (e) => {
+  const contact = contacts.get(e.pointerId);
+  if (contact) move(contact, e);
+});
+function end(e) {
+  const contact = contacts.get(e.pointerId);
+  if (!contact) return;
+  if (
+    e.type === 'lostpointercapture' &&
+    (e.target !== contact.owner || contact.owner.hasPointerCapture(e.pointerId))
+  )
+    return;
+  contacts.delete(e.pointerId);
+  highlight();
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  window.addEventListener(type, end, true);
 function suspend() {
   release();
   last = 0;
   if (started && !paused) action(2);
 }
 window.addEventListener('blur', suspend);
+window.addEventListener('pagehide', suspend);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) suspend();
   last = 0;
@@ -219,12 +281,11 @@ function tick(now) {
   if (failed) return;
   requestAnimationFrame(tick);
   if (document.hidden || !innerWidth || !innerHeight) return;
-  let input = 0;
-  for (const bit of pressed.values()) input |= bit;
+  const input = inputFlags();
   if (!started && (input & 3) !== 0 && !paused && $('#options').hidden) {
     started = true;
     last = 0;
-    canvas.focus({ preventScroll: true });
+    if (!contacts.size) canvas.focus({ preventScroll: true });
   }
   if (!dirty && (!started || paused || race.telemetry?.finished)) {
     last = 0;
@@ -258,7 +319,12 @@ function tick(now) {
     samples,
   );
   const begin = performance.now();
-  wasm.frame(started ? dt : 0, input, innerWidth / innerHeight, Number(near));
+  wasm.frame(
+    started ? dt : 0,
+    input,
+    innerWidth / innerHeight,
+    Number(near) | (samples === 1 ? 2 : 0),
+  );
   // Scene::prepare packs one small telemetry block next to the GPU uniforms.
   const data = new Float32Array(wasm.memory.buffer, wasm.buffer(11), 24);
   race.state = data.slice();
@@ -271,7 +337,7 @@ function tick(now) {
     speed,
     offset,
     ,
-    ,
+    side,
     ,
     ,
     ,
@@ -291,6 +357,7 @@ function tick(now) {
     progress,
     speed,
     offset,
+    side,
     peak,
     hit,
     invalid,
@@ -298,7 +365,8 @@ function tick(now) {
     improved,
     recorded,
   });
-  race.input = input;
+  race.input = data[23];
+  if (finished) release();
   if (improved && !saved) {
     store(best);
     saved = true;
