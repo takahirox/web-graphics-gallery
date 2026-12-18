@@ -124,6 +124,7 @@ async function handbrake(page) {
   const after = await state(page);
   assert.equal(held & 16, 16);
   assert.equal(await page.evaluate(() => game.input & 16), 0);
+  assert.equal(await page.locator('#options').isHidden(), true);
   assert.equal(after[16], 0);
   assert.equal(after[0], before[0] + 24);
 }
@@ -232,6 +233,8 @@ async function desktop() {
   const paused = await state(page);
   assert.equal(paused[16], 1);
   assert.equal(await page.evaluate(() => game.input), 0);
+  await page.keyboard.up('w');
+  await page.keyboard.up('d');
   await page.keyboard.press('p');
   await page.keyboard.press('x');
   await step(page);
@@ -249,12 +252,21 @@ async function desktop() {
   await page.keyboard.down('s');
   // Cross a timing plane back toward an earlier sector.
   for (let i = 0; i < 24 && !(await state(page))[14]; i++) await step(page, 5, 200);
+  await page.keyboard.up('s');
   assert.equal((await state(page))[14], 1);
   assert.equal((await state(page))[2], end[2]);
   await page.evaluate(() => localStorage.setItem('horizon.inputs.v1', btoa('fake lap')));
   await page.reload();
   await ready(page);
   assert.equal((await state(page))[2], 0);
+  // Start directly from Settings without passing through Retry or Resume.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.selectOption('#quality', 'Eco');
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.keyboard.down('w');
+  await step(page, 17, 250);
+  await handbrake(page);
+  await page.keyboard.up('w');
   await page.locator('header a').click();
   await page.waitForURL(url);
   await page.close();

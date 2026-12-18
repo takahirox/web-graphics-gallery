@@ -224,6 +224,7 @@ function tick(now) {
   if (!started && (input & 3) !== 0 && !paused && $('#options').hidden) {
     started = true;
     last = 0;
+    canvas.focus({ preventScroll: true });
   }
   if (!dirty && (!started || paused || race.telemetry?.finished)) {
     last = 0;
