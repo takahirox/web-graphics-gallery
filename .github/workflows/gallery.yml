@@ -38,6 +38,7 @@ jobs:
         run: |
           npm test
           npm run benchmark:fluid
+          npm run benchmark:horizon
           npm run benchmark -- center pool aisle
           STAGE=rebuild npm run benchmark -- center
       - name: Retain screenshots and measured diagnostics
