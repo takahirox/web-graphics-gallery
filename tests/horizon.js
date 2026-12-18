@@ -113,6 +113,20 @@ async function quality(page, name) {
     q.dispatchEvent(new Event('change'));
   }, name);
 }
+async function handbrake(page) {
+  const before = await state(page);
+  assert.ok(before[0] > 0 && before[5] > 0);
+  await page.keyboard.down('Space');
+  await step(page);
+  const held = await page.evaluate(() => game.input);
+  await page.keyboard.up('Space');
+  await step(page);
+  const after = await state(page);
+  assert.equal(held & 16, 16);
+  assert.equal(await page.evaluate(() => game.input & 16), 0);
+  assert.equal(after[16], 0);
+  assert.equal(after[0], before[0] + 24);
+}
 async function desktop() {
   const page = await open(1280, 720);
   await page.goto(url);
@@ -139,6 +153,21 @@ async function desktop() {
   assert.equal((await state(page))[1], 300);
   await page.keyboard.press('p');
   await page.keyboard.up('ArrowUp');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.keyboard.down('w');
+  await step(page, 17, 250);
+  await page.keyboard.up('w');
+  await handbrake(page);
+  // Space still activates a button the player explicitly tabs to.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'pause');
+  await page.keyboard.press('Space');
+  await step(page);
+  assert.equal((await state(page))[16], 1);
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await step(page);
+  await handbrake(page);
   await page.keyboard.press('r');
   await step(page, 13, 250);
   assert.equal((await state(page))[1], 0);

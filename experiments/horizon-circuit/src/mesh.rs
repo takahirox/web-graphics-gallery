@@ -550,7 +550,7 @@ impl Mesh {
                 [s * 0.65, 0.533, 2.161],
                 [0.41, 0.072, 0.102],
                 [0.8, 0.94, 1.],
-                2.,
+                9.,
             );
             m.face(
                 [
@@ -604,4 +604,10 @@ impl Mesh {
         }
         m
     }
+}
+
+#[test]
+fn all_coupe_vertices_use_vehicle_materials() {
+    // The scene vertex shader leaves world materials in place for both instances.
+    assert!(Mesh::coupe().vertices.iter().all(|v| v.kind >= 4.));
 }
