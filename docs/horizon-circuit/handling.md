@@ -1,5 +1,7 @@
 # Driving The Horizon Circuit · #19
 
+These historical captures use the HUD from #19. See the [updated driving view and measurements](polish.md) for #21.
+
 [Driving guide](../../experiments/horizon-circuit/README.md) ·
 [New lap and ghost](arcade.mp4) · [Original run](lap.mp4) · [Same keyboard inputs before and after](slides.mp4) ·
 [Portrait drift](thumbs.jpg) · [Landscape drift](wide.jpg)

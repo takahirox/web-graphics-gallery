@@ -53,6 +53,8 @@ impl Scene {
         let low = view & 2 != 0;
         self.marks = r.effects.pack(&mut self.instances, time / HZ as f32, low);
         u[13][0] = if low { 0.8 } else { 1.2 };
+        u[14] = vec4(unit(f.right()), if low { 0. } else { 1. });
+        u[15] = self.world.reflections(car.s, r.track.step);
         let look = (car.heading - car.slip * 0.82).sin();
         let distance = if near {
             4.95

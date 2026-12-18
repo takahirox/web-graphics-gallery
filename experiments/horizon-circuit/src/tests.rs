@@ -95,11 +95,15 @@ fn traction_steering_braking_and_gravel() {
         a.step(&t, 1)
     }
     assert!((13.0..20.).contains(&a.car.speed));
-    let mut b = Lap::default();
-    b.car = a.car;
+    let mut b = Lap {
+        car: a.car,
+        ..Lap::default()
+    };
     b.car.x = 6.4;
-    let mut c = Lap::default();
-    c.car = a.car;
+    let mut c = Lap {
+        car: a.car,
+        ..Lap::default()
+    };
     for _ in 0..30 {
         a.step(&t, 9);
         b.step(&t, 9);
@@ -263,8 +267,10 @@ fn controlled_slide_changes_path_then_regrips() {
     }
     assert_eq!((lap.car.s, lap.car.slip, lap.car.yaw_rate), (0., 0., 0.));
     lap.car.speed = 19.;
-    let mut grip = Lap::default();
-    grip.car = lap.car;
+    let mut grip = Lap {
+        car: lap.car,
+        ..Lap::default()
+    };
     for i in 0..72 {
         lap.step(&t, 25);
         grip.step(&t, 9);
