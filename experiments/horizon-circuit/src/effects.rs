@@ -20,7 +20,7 @@ fn append(queue: &mut VecDeque<Instance>, cap: usize, item: Instance) {
 }
 impl Effects {
     pub fn step(&mut self, lap: &Lap, track: &Track) {
-        if lap.ticks % 3 != 0 {
+        if !lap.ticks.is_multiple_of(3) {
             return;
         }
         let c = lap.car;
@@ -87,7 +87,7 @@ impl Effects {
         out.extend(
             self.puffs
                 .iter()
-                .filter(|p| !low || (p[0][3] * 40.).round() as usize % 2 == 0)
+                .filter(|p| !low || ((p[0][3] * 40.).round() as usize).is_multiple_of(2))
                 .filter(|p| time - p[0][3] < if low { 0.8 } else { 1.2 }),
         );
         count

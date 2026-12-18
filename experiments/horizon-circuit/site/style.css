@@ -11,7 +11,6 @@ body {
   font:
     14px system-ui,
     sans-serif;
-  touch-action: none;
   user-select: none;
   overflow: hidden;
   overscroll-behavior: none;
@@ -31,7 +30,9 @@ main {
 }
 main {
   pointer-events: none;
-  text-shadow: 0 2px 5px #10112a;
+  text-shadow: 0 1px 4px #071329;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(#09122666, transparent 18%, transparent 80%, #09122659);
 }
 button,
 select,
@@ -61,10 +62,31 @@ select:hover {
 header {
   position: fixed;
   display: flex;
-  gap: 6px;
+  background: #091529cd;
+  border-radius: 14px;
   top: var(--top);
   left: var(--pad);
   z-index: 3;
+}
+header > * {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 14px;
+}
+header svg {
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linejoin: round;
+}
+#pause[aria-label="Pause"] path:last-child,
+#pause[aria-label="Resume"] path:first-child {
+  display: none;
 }
 section {
   position: fixed;
@@ -103,7 +125,7 @@ input {
 #notice {
   position: fixed;
   left: 50%;
-  top: 23%;
+  top: max(23%, calc(var(--top) + 80px));
   transform: translateX(-50%);
   border-radius: 14px;
   background: #0c1128ce;
@@ -115,6 +137,7 @@ input {
   white-space: pre-line;
 }
 #failure {
+  top: calc(var(--top) + 54px);
   max-height: 66%;
   overflow: auto;
   touch-action: pan-y;
@@ -122,63 +145,83 @@ input {
 #notice:empty {
   display: none;
 }
+#events {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#notice.count {
+  font: italic 800 clamp(36px, 8vh, 64px)/1 system-ui;
+  padding: 0;
+  background: none;
+  text-shadow: 0 2px 12px #071329;
+}
 #times,
 #speed,
-#route,
-output,
-#hint {
+output {
   position: absolute;
-  padding: 10px 15px;
-  background: #0c1228ba;
-  border-radius: 14px;
-  font:
-    600 12px ui-monospace,
-    monospace;
-  letter-spacing: 0.04em;
+  right: var(--pad);
 }
 #times {
-  right: var(--pad);
   top: var(--top);
-  color: #ffc67e;
-}
-#times span {
-  display: block;
-  margin-top: 4px;
-  color: #abf1fc;
+  text-align: right;
+  border-radius: 12px;
+  background: #091529c9;
+  padding: 7px 13px 10px;
+  line-height: 1.25;
 }
 #clock {
-  font-size: 20px;
-  color: white;
+  font-size: clamp(18px, 2.2vw, 26px);
 }
-#route {
-  left: var(--pad);
-  bottom: var(--bottom);
+#invalid {
+  color: #ffbb8c;
+  font-weight: 700;
+  margin-left: 4px;
+}
+#times:has(#invalid:not([hidden])) #clock {
+  text-decoration: line-through;
+  color: #ffd6c4;
+}
+#record {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #bee4e8;
 }
 progress {
+  appearance: none;
   display: block;
-  accent-color: #ffae59;
-  width: 120px;
-  height: 8px;
+  width: 100%;
+  height: 4px;
   margin-top: 6px;
+  border: none;
+  background: #ffffff40;
+  accent-color: #63f2ee;
 }
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { background: #63f2ee; }
+progress::-moz-progress-bar { background: #63f2ee; }
 #speed {
-  right: var(--pad);
   bottom: var(--bottom);
+  font-size: 14px;
+  font-weight: 700;
+  text-shadow: 0 2px 7px #071329, 0 1px 3px #071329;
 }
 #km {
-  font: italic 750 40px system-ui;
-  letter-spacing: -0.06em;
-}
-#hint {
-  bottom: var(--bottom);
-  left: 50%;
-  transform: translateX(-50%);
-  font: 12px system-ui;
-  white-space: nowrap;
+  font: italic 800 clamp(38px, 5vw, 64px)/1 system-ui;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.05em;
+  margin-right: 4px;
 }
 output {
   left: var(--pad);
-  top: calc(var(--top) + 54px);
+  right: auto;
+  top: calc(var(--top) + 49px);
+  background: #091529df;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font: 12px monospace;
 }
 #touch {
   position: absolute;
@@ -231,99 +274,65 @@ output {
   background: #f9bf70;
   color: #15213b;
 }
-@media (max-width: 790px) {
-  #hint {
-    display: none;
-  }
-}
 @media (pointer: coarse), (any-pointer: coarse) {
   #touch {
     display: flex;
   }
-  #hint {
-    display: none;
+  #touch button {
+    border-radius: 16px;
+    width: min(19vw, 98px, (100vw - 2 * var(--pad) - 22px) / 4);
   }
-  #speed,
-  #route {
-    bottom: calc(var(--bottom) + clamp(58px, 15vh, 88px) + 54px);
-    padding: 6px 10px;
+  #speed {
+    bottom: calc(var(--bottom) + clamp(58px, 15vh, 88px) + 60px);
   }
   #km {
-    font-size: 25px;
+    font-size: 34px;
   }
 }
-@media (max-width: 600px) {
-  header {
-    gap: 3px;
-  }
-  button,
-  a {
-    font-size: 12px;
-    padding: 0 10px;
-  }
+@media (max-width: 430px) {
   #times {
-    top: calc(var(--top) + 48px);
-    padding: 7px 10px;
+    padding: 7px 9px;
   }
-  #clock {
-    font-size: 16px;
+  #invalid {
+    display: block;
+    font-size: 12px;
   }
   #notice {
-    top: 27%;
+    top: max(24%, calc(var(--top) + 106px));
+  }
+}
+@media (max-width: 355px) {
+  header > * {
+    width: 40px;
+  }
+  #record {
+    font-size: 12px;
   }
   output {
-    top: calc(var(--top) + 115px);
-  }
-  progress {
-    width: 95px;
+    font-size: 11px;
   }
 }
-@media (max-height: 480px) {
-  #notice {
-    top: 24%;
-    padding: 6px 10px;
-  }
-  #route,
+@media (max-height: 500px) {
   #speed {
     bottom: auto;
-    top: calc(var(--top) + 49px);
-    padding: 5px 10px;
+    top: calc(var(--top) + 80px);
+    font-size: 12px;
   }
-  #speed {
-    top: calc(var(--top) + 68px);
+  #km {
+    font-size: 30px;
   }
-  output {
-    top: auto;
-    bottom: 6px;
-    left: 50%;
-    transform: translateX(-50%);
-    white-space: nowrap;
-  }
-}
-@media (max-height: 480px) and (max-width: 600px) {
-  #times {
-    top: var(--top);
-    font-size: 10px;
-    padding: 5px 8px;
-  }
-  #clock {
+  #notice {
+    padding: 6px 10px;
     font-size: 13px;
   }
-  #speed {
-    top: calc(var(--top) + 52px);
-  }
-  #notice {
-    top: 32%;
-  }
 }
-@media (max-height: 480px) and (max-width: 425px) {
-  #times {
-    top: calc(var(--top) + 50px);
-  }
+@media (max-width: 430px) and (max-height: 500px) {
   #speed {
-    top: calc(var(--top) + 101px);
+    right: auto;
+    left: var(--pad);
+    top: calc(var(--top) + 75px);
   }
   #notice {
-    top: 47%;
+    top: 42%;
   }
 }

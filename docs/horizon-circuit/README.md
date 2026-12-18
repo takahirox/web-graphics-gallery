@@ -1,6 +1,7 @@
 # The Horizon Circuit • validation notebook
 
-[Current controls, comparison video and measurements for #19](handling.md)
+[Current HUD, in-game comparisons and performance for #21](polish.md) ·
+[Handling, touch controls and measurements for #19](handling.md)
 
 ## Original release (#17)
 

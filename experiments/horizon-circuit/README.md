@@ -1,7 +1,9 @@
 # The Horizon Circuit
 
 Race a 3.25 km coastal loop at sunset. Start from rest after a three-second
-countdown, cross all 24 gates and beat your ghost on the next attempt. [See the handling comparison](../../docs/horizon-circuit/handling.md)
+countdown, cross all 24 gates and beat your ghost on the next attempt.
+[See the handling comparison](../../docs/horizon-circuit/handling.md),
+[compare the rendering and HUD](../../docs/horizon-circuit/polish.md)
 or [build the gallery](../../README.md#build-and-run).
 
 ## Driving
@@ -23,7 +25,12 @@ and slide the Gas thumb up to kick the tail out. Slide back down for grip
 and steer into the exit. Both positions keep the power on. If the browser
 cancels the whole gesture, lift and press again. Resume after leaving the tab.
 
-Ease off before the amber chevrons if the Brake cue appears. The orange and cream kerbs separate
+The four controls at top left return to the gallery, pause or resume, retry
+and open settings. Open settings for driving tips. Escape closes the panel.
+The bar under the clock tracks distance. An amber, struck-through time
+marks an invalid lap. The first completed valid run adds a best time.
+During a run, driving cues are in the scene and a screen-reader status
+region. Ease off before the amber chevrons. The orange and cream kerbs separate
 asphalt from loose gravel. Brake takes priority when both pedals are held.
 The turquoise posts mark timing planes across the whole road. Barrier
 contacts scrub speed. Driving back through a gate, crossing in the wrong
@@ -86,8 +93,10 @@ required. A lost device needs a page reload.
    plus the exact finish. Reloading re-simulates up to 72,000 bytes and
    accepts only an exact valid finish. Ghost interpolation uses the live
    clock, including the shorter last segment. There is no trusted saved score.
-7. [mesh.rs](src/mesh.rs) sweeps the coupé, builds the island in rings
-   around the road and batches immutable indexed geometry by sector.
+7. [mesh.rs](src/mesh.rs) batches immutable indexed geometry by sector.
+   [The body panels](src/mesh/coupe.rs) follow shaped cross sections with
+   separate trim, glazing and articulated wheels. [The landscape](src/mesh/land.rs)
+   shares shoulder vertices with the road and adds two offshore ranges.
    [lib.rs](src/lib.rs) supplies camera and car bases, telemetry and buffer
    offsets. [gpu.js](site/gpu.js) uploads geometry once and updates 256
    uniform bytes per draw. It frustum-tests conservative bounding spheres.
@@ -100,9 +109,9 @@ required. A lost device needs a page reload.
    edges. Analytic contact shadows move with the car. A GGX specular lobe,
    grazing Fresnel, a paint coat and a filmic curve compress the bright sun
    and dark asphalt into display range. Reflected rays intersect approximate
-   local rail planes and sample a moving mountain envelope and sky. Individual
-   reflected trees and reflected vehicles are absent. The road has a sheen
-   but there is no hidden wet-grip state.
+   road and rail planes and sample the sky and a profile built from the
+   terrain and treetops. Individual trees and vehicles are absent from
+   reflections. The road sheen has no effect on grip.
 9. [effects.rs](src/effects.rs) samples rear-wheel contacts at 40 Hz
    in two bounded queues. One optional instanced draw expands the live
    segments and billboards. The ghost emits nothing. See the
@@ -112,7 +121,10 @@ Auto targets up to 1.25 million pixels and adjusts linear resolution every
 60 active samples between 55% and 100% of that budget. It switches from
 4× MSAA to single sampling below 85%. Eco caps at 440,000 pixels, Fine at
 2,304,000 with 4× MSAA. All tiers use derivative-filtered stripes and
-attenuate grain at distance. Retry and recovery clear the world-space trails. Camera cuts and resize keep them. Fine reduces silhouette stair-steps.
+sample a [generated mip chain](site/detail.js) for aggregate, wear and
+natural surfaces. Four-sample modes also widen the near shadow filter.
+Retry and recovery clear the world-space trails. Camera cuts and resize
+keep them. Fine reduces silhouette stair-steps.
 See [measured tradeoffs and limitations](../../docs/horizon-circuit/README.md).
 
 ## Research and credits
@@ -129,7 +141,7 @@ See [measured tradeoffs and limitations](../../docs/horizon-circuit/README.md).
   motivated inexpensive grouped foliage. [Arm's geometry analysis](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/accelerating-mali-gpu-analysis-using-arm-mobile-studio)
   and [WebGPU optimization examples](https://webgpufundamentals.org/webgpu/lessons/webgpu-optimization.html)
   motivated measuring submitted geometry and batching by shared material.
-- [Filament's material model](https://google.github.io/filament/Filament.html),
+- [Filament's material model](https://google.github.io/filament/main/filament.html),
   [local probe projection](https://taosengine.com/docs/api/classes/core.ReflectionProbe.html)
   and [shadow filtering](https://developer.nvidia.com/gpugems/gpugems/part-ii-lighting-and-shadows/chapter-11-shadow-map-antialiasing)
   informed the roughness floor, ray approximation and filtered depth map.
