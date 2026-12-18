@@ -200,7 +200,7 @@ fn environment(p:vec3f,r:vec3f,rough:f32)->vec3f {
     c+=environment(v.p,r,rough*0.48)*(f0+coat+select(0.,0.31,k==5.));
   }
   if k==7. { c=base*(2.2+cam.drive.x*6.); }
-  if k==2. { c+=base*1.6; }
+  if k==2. || k==9. { c+=base*1.6; } // Track lights and coupe headlights.
   let haze=1.-exp(-0.0022*dist);
   return display(mix(c*occlusion,mist+gold*0.4*pow(max(0.,dot(-eye,sun)),5.),haze));
 }

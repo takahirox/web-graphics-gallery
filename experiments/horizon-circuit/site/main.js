@@ -124,6 +124,7 @@ function action(id) {
   last = 0;
   dirty = true;
   $('#pause').textContent = paused ? 'Resume' : 'Pause';
+  if (!paused && (id === 1 || id === 2)) canvas.focus({ preventScroll: true });
 }
 function settings(open) {
   $('#options').hidden = !open;
