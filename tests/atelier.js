@@ -221,8 +221,68 @@ async function interaction(touch) {
   }
   await page.close();
 }
-async function xr() {
+async function xrDeviceFailure() {
   const page = await open(460, 620);
+  await page.addInitScript(installXR, { rejectDevice: true });
+  await page.goto(route);
+  await ready(page);
+  assert.ok(await page.evaluate(() => fixture.deviceRejected && !fixture.compatible));
+  assert.ok(await page.isDisabled('#ar'));
+  assert.equal(await page.locator('nav button').count(), 6);
+  const studio = async () => {
+    await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      await app.device.queue.onSubmittedWorkDone();
+    });
+    return page.screenshot({ style: 'main { visibility: hidden; }' });
+  };
+  const furnished = await studio();
+  await page.locator('#reset').click();
+  assert.equal(await page.evaluate(() => app.scene.items.length), 0);
+  assert.ok(!furnished.equals(await studio()));
+  assert.equal(await page.textContent('#error'), '');
+  await page.close();
+}
+async function touchOverlay(page) {
+  const tap = (selector) => page.locator(selector).tap();
+  const tick = () => page.evaluate(() => fixture.tick());
+  await page.evaluate(() => {
+    fixture.x = 0;
+    fixture.yaw = 0;
+  });
+  await tap('#ar');
+  await page.waitForSelector('main.xr');
+  await tap('nav button:first-child');
+  await tick();
+  await tap('#cancel');
+  await tap('nav button:last-child');
+  await tick();
+  await tap('#place');
+  await tick();
+  assert.deepEqual(
+    await page.evaluate(() => [app.scene.items.length, app.scene.current[4]]),
+    [8, 5],
+  );
+  await tap('#right');
+  await tap('#colors button:nth-child(3)');
+  await tap('#move');
+  await page.evaluate(() => (fixture.x = -0.7));
+  await tick();
+  await tap('#place');
+  await tick();
+  const piece = await page.evaluate(() => [...app.scene.current]);
+  assert.ok(Math.abs(piece[0] + 0.7) < 0.001 && piece[3] > 0.25 && piece[5] === 2);
+  await tap('#delete');
+  assert.equal(await page.evaluate(() => app.scene.items.length), 0);
+  await tap('#undo');
+  assert.deepEqual(await page.evaluate(() => [...app.scene.current]), piece);
+  await tap('#reset');
+  assert.equal(await page.evaluate(() => app.scene.items.length), 0);
+  await tap('#ar');
+  await page.waitForSelector('main:not(.xr)');
+}
+async function xr() {
+  const page = await open(390, 800, true);
   await page.addInitScript(installXR);
   await page.goto(route);
   await ready(page);
@@ -230,6 +290,7 @@ async function xr() {
   await writeFile(output + 'synthetic.png', Buffer.from(composite.split(',')[1], 'base64'));
   await writeFile(output + 'xr.json', JSON.stringify(result, null, 2));
   console.log('XR fixture', result);
+  await touchOverlay(page);
   await page.evaluate(() => app.device.destroy());
   await page.waitForSelector('#error:visible');
   assert.match(await page.innerText('#error'), /device lost/);
@@ -311,6 +372,7 @@ try {
   else {
     await interaction(false);
     await interaction(true);
+    await xrDeviceFailure();
     await xr();
     for (const file of ['gpu.js', 'scene.js', 'main.js', 'xr.js', 'atelier.wgsl'])
       assert.doesNotMatch(

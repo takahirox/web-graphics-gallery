@@ -108,7 +108,8 @@ Drag to orbit, pinch or scroll to zoom, and choose a thumbnail to place
 furniture. Select a piece to move, rotate, recolor or delete it. Switch the
 sun to dusk to see the lamp light nearby pieces. The preview uses WebGPU.
 **Enter AR** requires an experimental immersive WebXR WebGPU binding, hit
-testing and alpha passthrough. Availability varies by browser and hardware.
+testing, a DOM overlay for editing and alpha passthrough. Availability varies
+by browser and hardware.
 
 See the [controls, compatibility and renderer](experiments/spatial-atelier/README.md)
 and [captures, XR fixtures and measurements](docs/spatial-atelier/README.md).
