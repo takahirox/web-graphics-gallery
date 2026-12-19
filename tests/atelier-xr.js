@@ -74,6 +74,7 @@ export function installXR({ rejectDevice = false } = {}) {
         state.depthOptions = opts.depthSensing;
         if (state.deny) throw new DOMException('denied', 'NotAllowedError');
         if (state.unsupported) throw new DOMException('unsupported', 'NotSupportedError');
+        if (state.defer) await new Promise((resolve) => (state.resume = resolve));
         return (state.session = new Session());
       },
     },
@@ -245,12 +246,12 @@ export async function exerciseXR() {
     while (document.querySelector('#ar').disabled)
       await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  const eye = (index, az) => {
+  const eye = (index, az, orbit = { el: 0.36, r: 3.2, target: [0, 0.38, 0] }) => {
     const {
       view,
       eye: [x, y, z],
       projection,
-    } = camera({ az, el: 0.36, r: 3.2, target: [0, 0.38, 0] }, 176, 120);
+    } = camera({ az, ...orbit }, 176, 120);
     return {
       index,
       projectionMatrix: projection,
@@ -523,6 +524,47 @@ export async function exerciseXR() {
   button('#reset');
   f.tick();
   check(!app.scene.items.length, 'reset');
+  const stereo = f.eyes;
+  f.eyes = [eye(0, 0, { el: 0.63, r: 2.6, target: [0.1, 0, 0] })];
+  for (const kind of [0, 2, 3, 4]) {
+    f.x = 0;
+    button(`nav button:nth-child(${kind + 1})`);
+    await f.tick();
+    button('#place');
+    await f.tick();
+    const original = app.scene.current;
+    check(original[0] === 0 && original[4] === kind, 'place at the origin');
+    f.x = 0.1;
+    button('#move');
+    await f.tick();
+    const ring = await f.read();
+    check(!place.disabled && ring.solid > 0, 'reticle inside original footprint for kind ' + kind);
+    button('#cancel');
+    await f.tick();
+    const restored = app.scene.current;
+    check(
+      app.pending == null && original.every((v, i) => v === restored[i]),
+      'cancel preserves original pose and anchor key',
+    );
+    check((await f.read()).solid > ring.solid, 'cancel restores the visible piece');
+    button('#move');
+    await f.tick();
+    button('#place');
+    await f.tick();
+    check(
+      app.pending == null && Math.abs(app.scene.current[0] - f.x) < 0.001,
+      'commit 10 cm move for kind ' + kind,
+    );
+    if (kind === 0) {
+      app.scene.edit('add', 2, [2, 0, 0]);
+      button('#move');
+      await f.tick();
+      check(place.disabled, 'sofa still blocks the destination when moving the table');
+    }
+    button('#reset');
+  }
+  f.eyes = stereo;
+  f.x = -0.48;
   await f.session.end();
   check(!app.ar && app.scene.items.length === 48 && !app.renderer.sensor, 'restore studio');
   f.missing = true;
@@ -552,7 +594,7 @@ export async function exerciseXR() {
       'session cleanup',
     );
   }
-  check(f.cancels === 5 && f.deletes === 8, 'resource counts ' + f.cancels + ' ' + f.deletes);
+  check(f.cancels === 5 && f.deletes === 16, 'resource counts ' + f.cancels + ' ' + f.deletes);
   check(!message(), message());
   return {
     left,

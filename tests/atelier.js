@@ -342,10 +342,25 @@ async function xr() {
       orbit: app.orbit,
     }));
   const before = await arrangement();
-  await page.evaluate(() => app.device.destroy());
+  const ends = await page.evaluate(() => {
+    fixture.defer = true;
+    fixture.layer = null;
+    return fixture.ends;
+  });
+  await page.locator('#ar').tap();
+  await page.evaluate(async () => {
+    if (!fixture.resume || !app.xr.starting) throw Error('Expected a pending XR request');
+    app.device.destroy();
+    await app.device.lost;
+  });
   await page.waitForSelector('#error:visible');
   const warning = await page.innerText('#error');
   assert.match(warning, /device lost.*Reload/);
+  await page.evaluate(() => fixture.resume());
+  await page.waitForFunction(() => !app.xr.starting);
+  assert.equal(await page.evaluate(() => fixture.ends), ends + 1, 'end late XR session');
+  assert.ok(await page.evaluate(() => app.lost && !app.ar && !app.xr.session));
+  assert.ok(await page.evaluate(() => !fixture.layer && !fixture.callback));
   for (const selector of ['#reset', '#undo', '#ar', 'nav button:first-child', '#delete']) {
     assert.ok(await page.isDisabled(selector));
     await page.locator(selector).evaluate((button) => button.click());

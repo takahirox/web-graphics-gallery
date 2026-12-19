@@ -184,6 +184,7 @@ export class Renderer {
     camera,
     mode = 0,
     rays = 2,
+    moving = false,
     hit,
     checkMarker = false,
     depth,
@@ -191,7 +192,12 @@ export class Renderer {
     blank = false,
   }) {
     const { device, scene } = this;
-    const items = scene.items;
+    const selected = scene.selected;
+    // Lift the moving piece out of both raster and ray passes. Keep its pose
+    // and anchor intact in the scene until placement is confirmed.
+    const items = moving
+      ? scene.items.filter((_, i) => Math.floor(i / 8) !== selected)
+      : scene.items;
     const { x, y, width, height } = viewport;
     const sensed = this.depthView(depth);
     const pipe = this.prepare(format, count, sensed?.type, mode === 1);
@@ -204,7 +210,7 @@ export class Renderer {
       48,
     );
     light.sh.forEach((v, i) => (u[64 + Math.floor(i / 3) * 4 + (i % 3)] = v));
-    u.set([rays, scene.selected, sensed ? depth.rawValueToMeters : 0, light.dusk ?? 0], 100);
+    u.set([rays, moving ? -1 : selected, sensed ? depth.rawValueToMeters : 0, light.dusk ?? 0], 100);
     if (hit) u.set(hit, 104);
     u.set(light.probe ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 108);
     device.queue.writeBuffer(this.uniform, 0, u);
