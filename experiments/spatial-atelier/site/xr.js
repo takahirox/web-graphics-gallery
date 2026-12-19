@@ -70,6 +70,7 @@ export class Immersion {
   async start(root) {
     if (this.session || this.starting) return;
     this.starting = true;
+    const { signal } = (this.abort = new AbortController());
     try {
       const session = await this.api.requestSession('immersive-ar', {
         requiredFeatures: ['webgpu', 'hit-test', 'dom-overlay'],
@@ -83,10 +84,13 @@ export class Immersion {
           matchDepthView: true,
         },
       });
+      // A device loss can stop startup while the browser is asking for access.
+      if (signal.aborted) {
+        await session.end();
+        return;
+      }
       this.session = session;
-      this.abort = new AbortController();
-      const listen = (target, event, fn) =>
-        target.addEventListener(event, fn, { signal: this.abort.signal });
+      const listen = (target, event, fn) => target.addEventListener(event, fn, { signal });
       listen(session, 'end', () => this.cleanup());
       this.anchors = new Map();
       this.light = neutral();
@@ -107,11 +111,11 @@ export class Immersion {
       const [space, viewer] = await Promise.all(
         ['local', 'viewer'].map((x) => session.requestReferenceSpace(x)),
       );
-      if (this.session !== session) return;
+      if (signal.aborted) return;
       this.space = space;
       const source = await session.requestHitTestSource({ space: viewer });
-      if (this.session !== session) {
-        source.cancel();
+      if (signal.aborted) {
+        source?.cancel();
         return;
       }
       if (!source) throw Error('Hit testing unavailable.');
@@ -159,6 +163,7 @@ export class Immersion {
       };
       session.requestAnimationFrame(loop);
     } catch (e) {
+      if (signal.aborted) return;
       const message =
         e.name === 'NotAllowedError'
           ? 'AR access denied. Allow immersive sessions and try again.'
@@ -171,6 +176,7 @@ export class Immersion {
     }
   }
   async stop(message) {
+    this.abort?.abort();
     this.clearTarget();
     const session = this.session;
     if (session && !this.ending) {
@@ -269,6 +275,7 @@ export class Immersion {
     const probePose =
       estimate && optional(() => frame.getPose(this.probe.probeSpace, space)?.transform);
     updateLight(this.light, estimate, dt, probePose);
+    const pending = this.controls.pending();
     let hit, result;
     if (this.tracking) {
       for (const [key, record] of this.anchors) {
@@ -280,7 +287,7 @@ export class Immersion {
         renderer.scene.w.anchor(key, ...xyz(transform.position), angle - record.angle);
         record.angle = angle;
       }
-      if (this.controls.pending() != null) {
+      if (pending != null) {
         result = frame.getHitTestResults(source)[0];
         const surface = result?.getPose(space);
         // Keep a horizontal, gravity-aligned footprint. Reject walls and slopes.
@@ -320,6 +327,7 @@ export class Immersion {
           view: view.transform.inverse.matrix,
         },
         rays: this.budget.rays,
+        moving: pending === -1,
         hit: candidate?.position,
         checkMarker,
         depth,
