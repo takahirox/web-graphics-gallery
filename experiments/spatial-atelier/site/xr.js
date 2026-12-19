@@ -53,6 +53,8 @@ export function updateLight(light, estimate, dt, pose) {
   light.probe = pose?.inverse.matrix;
 }
 
+// Allow tracking jitter within half the ring radius, never a different destination.
+const nearby = (a, b) => Math.hypot(...a.map((v, i) => v - b[i])) <= 0.04;
 const yaw = (m) => Math.atan2(m[8], m[10]);
 function optional(fn) {
   try {
@@ -140,7 +142,7 @@ export class Immersion {
         const m = event.frame.getPose(event.inputSource.targetRaySpace, space)?.transform.matrix;
         if (!m) return;
         const scene = this.renderer.scene;
-        const index = scene.w.pick(m[12], m[13], m[14], -m[8], -m[9], -m[10]);
+        const index = scene.w.pick(m[12], m[13], m[14], -m[8], -m[9], -m[10], -1);
         this.controls.select(index);
       });
       listen(session, 'squeeze', () => this.controls.cycle());
@@ -169,6 +171,7 @@ export class Immersion {
     }
   }
   async stop(message) {
+    this.clearTarget();
     const session = this.session;
     if (session && !this.ending) {
       this.ending = true;
@@ -195,37 +198,59 @@ export class Immersion {
     this.active = false;
   }
   clearTarget() {
-    this.canPlace = this.confirmed = false;
+    this.target = this.confirmed = this.candidate = null;
   }
   confirm() {
-    if (this.canPlace && this.session.visibilityState === 'visible') this.confirmed = true;
+    if (this.target && this.session.visibilityState === 'visible') this.confirmed = this.target;
   }
-  anchor(result, angle) {
+  anchor(promise, angle) {
     const session = this.session;
     const key = this.renderer.scene.current[6];
-    if (!result.createAnchor) return;
-    optional(() =>
-      result
-        .createAnchor()
-        .then((anchor) => {
-          if (session !== this.session) {
-            anchor.delete();
-            return;
-          }
-          this.anchors.set(key, { anchor, angle });
-          // Retain anchors for undo, bounded by history plus live objects.
-          if (this.anchors.size > 80) {
-            const items = this.renderer.scene.items;
-            for (const [id, old] of this.anchors) {
-              if (items.some((v, i) => i % 8 === 6 && v === id)) continue;
-              this.anchors.delete(id);
-              old.anchor.delete();
-              break;
-            }
-          }
-        })
-        .catch(() => {}),
+    promise.then((anchor) => {
+      if (!anchor) return;
+      if (session !== this.session) {
+        anchor.delete();
+        return;
+      }
+      this.anchors.set(key, { anchor, angle });
+      // Retain anchors for undo, bounded by history plus live objects.
+      if (this.anchors.size > 80) {
+        const items = this.renderer.scene.items;
+        for (const [id, old] of this.anchors) {
+          if (items.some((v, i) => i % 8 === 6 && v === id)) continue;
+          this.anchors.delete(id);
+          old.anchor.delete();
+          break;
+        }
+      }
+    });
+  }
+  async checkTarget(candidate, reads, anchor) {
+    const placing = candidate === this.confirmed;
+    const visible = await Promise.all(reads).then(
+      (eyes) => eyes.some(Boolean),
+      () => false,
     );
+    this.checking = null;
+    // A new edit, tracking loss or a jump can invalidate an in-flight GPU result.
+    if (this.candidate !== candidate || !visible) {
+      anchor?.then((a) => a?.delete());
+      if (this.candidate !== candidate) return;
+      this.clearTarget();
+    } else if (placing) {
+      const { position, transform } = candidate;
+      const angle = yaw(transform.matrix);
+      const adding = this.controls.pending() >= 0;
+      this.clearTarget();
+      if (this.controls.commit(position)) {
+        const { scene } = this.renderer;
+        if (adding) scene.w.anchor(scene.current[6], ...position, angle);
+        this.anchor(anchor, angle);
+      } else anchor.then((a) => a?.delete());
+    } else {
+      this.target = candidate;
+    }
+    this.controls.tracked(!!this.target && !this.confirmed, this.tracking);
   }
   frame(time, frame) {
     const { session, space, source, binding, renderer } = this;
@@ -234,19 +259,17 @@ export class Immersion {
     const visible = session.visibilityState === 'visible';
     const pose = visible && frame.getViewerPose(space);
     this.tracking = !!pose && !pose.emulatedPosition;
-    // Confirm only if both the displayed frame and the next frame have a tracked hit.
-    const place = this.confirmed;
-    this.clearTarget();
     if (!pose) {
+      this.clearTarget();
       this.controls.tracked(false, false);
       return;
     }
-    this.budget.sample(dt);
+    if (dt <= 1500) this.budget.sample(dt);
     const estimate = this.probe && optional(() => frame.getLightEstimate(this.probe));
     const probePose =
       estimate && optional(() => frame.getPose(this.probe.probeSpace, space)?.transform);
     updateLight(this.light, estimate, dt, probePose);
-    let hit;
+    let hit, result;
     if (this.tracking) {
       for (const [key, record] of this.anchors) {
         const { anchor } = record;
@@ -258,25 +281,23 @@ export class Immersion {
         record.angle = angle;
       }
       if (this.controls.pending() != null) {
-        const result = frame.getHitTestResults(source)[0];
+        result = frame.getHitTestResults(source)[0];
         const surface = result?.getPose(space);
         // Keep a horizontal, gravity-aligned footprint. Reject walls and slopes.
         if (surface && !surface.emulatedPosition && surface.transform.matrix[5] > 0.995) {
-          hit = xyz(surface.transform.position);
-          if (place) {
-            const adding = this.controls.pending() >= 0;
-            const angle = yaw(surface.transform.matrix);
-            if (this.controls.commit(hit)) {
-              if (adding) renderer.scene.w.anchor(renderer.scene.current[6], ...hit, angle);
-              this.anchor(result, angle);
-              hit = null;
-            }
-          }
+          hit = { position: xyz(surface.transform.position), transform: surface.transform };
         }
       }
     }
-    this.canPlace = !!hit;
-    this.controls.tracked(this.canPlace, this.tracking);
+    if (
+      !hit ||
+      (this.candidate && !nearby(hit.position, this.candidate.position)) ||
+      (this.confirmed && !nearby(hit.position, this.confirmed.position))
+    ) this.clearTarget();
+    const candidate = this.confirmed ?? hit;
+    const checkMarker = !!candidate && !this.checking;
+    const reads = [];
+    this.controls.tracked(!!this.target && !this.confirmed, this.tracking);
     for (const view of pose.views) {
       const sub = binding.getViewSubImage(this.layer, view);
       const descriptor = sub.getViewDescriptor();
@@ -286,7 +307,7 @@ export class Immersion {
           ? binding.getDepthInformation(view)
           : frame.getDepthInformation(view);
       });
-      renderer.draw({
+      const read = renderer.draw({
         format: this.format,
         viewport: sub.viewport,
         color: sub.colorTexture.createView(descriptor),
@@ -299,10 +320,29 @@ export class Immersion {
           view: view.transform.inverse.matrix,
         },
         rays: this.budget.rays,
-        hit,
+        hit: candidate?.position,
+        checkMarker,
         depth,
         blank: !this.tracking,
       });
+      if (checkMarker) reads.push(read);
+    }
+    if (checkMarker) {
+      this.candidate = candidate;
+      // Anchors must be requested inside the active XR frame. Release a provisional
+      // anchor if the confirmed ring fails its second visibility check.
+      let anchor;
+      if (this.confirmed) {
+        this.target = null;
+        anchor = Promise.resolve(
+          optional(() =>
+            frame.createAnchor
+              ? frame.createAnchor(candidate.transform, space)
+              : result.createAnchor?.(),
+          ),
+        ).catch(() => null);
+      }
+      this.checking = this.checkTarget(candidate, reads, anchor);
     }
   }
 }

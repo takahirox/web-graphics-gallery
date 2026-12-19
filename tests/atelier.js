@@ -133,10 +133,20 @@ async function interaction(touch) {
     }
     await point(445, 400); // Disc top.
     assert.equal((await state()).items.length, 56);
-    assert.ok(Math.abs((await state()).items[49] - 0.373) < 0.001);
+    const nudgeVase = async (x, y, height) => {
+      const before = (await state()).items;
+      assert.ok(Math.abs(before[49] - height) < 0.001);
+      await tap('#move');
+      await point(x, y);
+      const after = (await state()).items;
+      assert.equal(after[49], before[49]);
+      const distance = Math.hypot(after[48] - before[48], after[50] - before[50]);
+      assert.ok(distance > 0 && distance < 0.1, 'small move on the same support');
+    };
+    await nudgeVase(453, 400, 0.373);
     await tap('#move');
     await point(770, 272); // Cabinet top.
-    assert.ok(Math.abs((await state()).items[49] - 0.716) < 0.001);
+    await nudgeVase(778, 272, 0.716);
     await tap('#delete');
     await point(770, 300);
     assert.equal((await state()).selected, 4);
@@ -206,6 +216,7 @@ async function interaction(touch) {
     assert.deepEqual((await state()).orbit, before);
     await page.keyboard.press('Tab');
     assert.ok(await page.evaluate(() => !!document.activeElement.ariaLabel));
+    await navigationBudget(page);
   } else {
     const cdp = await page.context().newCDPSession(page);
     const send = (type, pts) =>
@@ -220,6 +231,37 @@ async function interaction(touch) {
     assert.equal((await state()).items[0], changed[0]);
   }
   await page.close();
+}
+async function navigationBudget(page) {
+  const result = await page.evaluate(async () => {
+    // Drive the production keyboard and redraw loop with deterministic RAF times.
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const canvas = document.querySelector('canvas');
+    const callbacks = [];
+    let time = performance.now();
+    window.requestAnimationFrame = (fn) => callbacks.push(fn);
+    const frame = (ms, navigate = true) => {
+      if (navigate)
+        canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      time += ms;
+      for (const fn of callbacks.splice(0)) fn(time);
+    };
+    const draws = [];
+    app.renderer.studio = (_, format, options) =>
+      draws.push([app.budget.tier, options.rays, options.samples]);
+    Object.assign(app.budget, { tier: 2, slow: 0, fast: 0 });
+    for (let i = 0; i < 6; i++) {
+      frame(350);
+      frame(16, false);
+    }
+    const idle = [draws.length, app.budget.slow, app.budget.tier];
+    for (let i = 0; i < 11; i++) frame(350);
+    const slow = draws.at(-1);
+    for (let i = 0; i < 180; i++) frame(16);
+    return { idle, slow, recovered: draws.at(-1) };
+  });
+  assert.deepEqual(result, { idle: [6, 0, 2], slow: [0, 1, 1], recovered: [2, 2, 4] });
 }
 async function xrDeviceFailure() {
   const page = await open(460, 620);
@@ -291,9 +333,29 @@ async function xr() {
   await writeFile(output + 'xr.json', JSON.stringify(result, null, 2));
   console.log('XR fixture', result);
   await touchOverlay(page);
+  const arrangement = () =>
+    page.evaluate(() => ({
+      items: [...app.scene.items],
+      selected: app.scene.selected,
+      pending: app.pending,
+      history: app.scene.w.history(),
+      orbit: app.orbit,
+    }));
+  const before = await arrangement();
   await page.evaluate(() => app.device.destroy());
   await page.waitForSelector('#error:visible');
-  assert.match(await page.innerText('#error'), /device lost/);
+  const warning = await page.innerText('#error');
+  assert.match(warning, /device lost.*Reload/);
+  for (const selector of ['#reset', '#undo', '#ar', 'nav button:first-child', '#delete']) {
+    assert.ok(await page.isDisabled(selector));
+    await page.locator(selector).evaluate((button) => button.click());
+  }
+  await page.touchscreen.tap(180, 395);
+  await page.locator('canvas').press('n');
+  await page.locator('canvas').press('ArrowRight');
+  assert.deepEqual(await arrangement(), before);
+  assert.ok(await page.isVisible('#error'));
+  assert.equal(await page.innerText('#error'), warning);
   await page.close();
   const unavailable = await open(400, 700);
   await unavailable.addInitScript(() =>
