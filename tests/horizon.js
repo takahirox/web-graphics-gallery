@@ -159,7 +159,7 @@ async function desktop() {
   await page.goto(url);
   const card = page.getByRole('link', { name: /Horizon Circuit/ });
   await card.waitFor();
-  assert.equal(await page.locator('a.experiment').count(), 3);
+  assert.equal(await page.locator('a.experiment').count(), 4);
   await card.locator('img').evaluate((img) => img.decode());
   await card.press('Enter');
   await page.waitForURL(route);

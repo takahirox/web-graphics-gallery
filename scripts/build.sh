@@ -36,3 +36,8 @@ mkdir -p dist/horizon-circuit
 cp -R experiments/horizon-circuit/site/. dist/horizon-circuit/
 bash scripts/horizon-cargo.sh build --locked --release --target wasm32-unknown-unknown
 cp experiments/horizon-circuit/target/wasm32-unknown-unknown/release/horizon.wasm dist/horizon-circuit/
+
+mkdir -p dist/spatial-atelier
+cp -R experiments/spatial-atelier/site/. dist/spatial-atelier/
+bash scripts/atelier-cargo.sh build --locked --release --target wasm32-unknown-unknown
+cp experiments/spatial-atelier/target/wasm32-unknown-unknown/release/atelier.wasm dist/spatial-atelier/
