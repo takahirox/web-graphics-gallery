@@ -23,6 +23,12 @@ export class Renderer {
     this.uniform = dynamic(496, GPUBufferUsage.UNIFORM);
     this.objects = dynamic(16 * 32, GPUBufferUsage.STORAGE);
     this.empty = this.sensorTexture(1, 1);
+    this.markerQuery = device.createQuerySet({ type: 'occlusion', count: 1 });
+    this.markerResolve = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+    });
+    this.markerReads = [];
     if (device.features.has('timestamp-query')) {
       this.querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
       this.resolve = device.createBuffer({
@@ -179,6 +185,7 @@ export class Renderer {
     mode = 0,
     rays = 2,
     hit,
+    checkMarker = false,
     depth,
     profile = false,
     blank = false,
@@ -214,6 +221,7 @@ export class Renderer {
     const encoder = device.createCommandEncoder();
     const timing = profile && this.querySet && this.times.mapState === 'unmapped';
     const pass = encoder.beginRenderPass({
+      occlusionQuerySet: checkMarker ? this.markerQuery : undefined,
       timestampWrites: timing
         ? { querySet: this.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
         : undefined,
@@ -255,15 +263,37 @@ export class Renderer {
       }
       if (hit) {
         pass.setPipeline(pipe.marker);
+        if (checkMarker) pass.beginOcclusionQuery(0);
         pass.draw(6);
+        if (checkMarker) pass.endOcclusionQuery();
       }
     }
     pass.end();
+    // Count only ring samples that survived both real and virtual depth tests.
+    // Reuse the query across ordered submissions, with one readback per eye.
+    let read;
+    if (checkMarker) {
+      read =
+        this.markerReads.pop() ??
+        device.createBuffer({
+          size: 8,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+      encoder.resolveQuerySet(this.markerQuery, 0, 1, this.markerResolve, 0);
+      encoder.copyBufferToBuffer(this.markerResolve, 0, read, 0, 8);
+    }
     if (timing) {
       encoder.resolveQuerySet(this.querySet, 0, 2, this.resolve, 0);
       encoder.copyBufferToBuffer(this.resolve, 0, this.times, 0, 16);
     }
     device.queue.submit([encoder.finish()]);
+    if (read)
+      return read.mapAsync(GPUMapMode.READ).then(() => {
+        const visible = new BigUint64Array(read.getMappedRange())[0] > 0n;
+        read.unmap();
+        this.markerReads.push(read);
+        return visible;
+      });
     if (timing)
       this.gpuTime = this.times.mapAsync(GPUMapMode.READ).then(() => {
         const a = new BigUint64Array(this.times.getMappedRange());

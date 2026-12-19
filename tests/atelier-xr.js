@@ -167,7 +167,10 @@ export function installXR({ rejectDevice = false } = {}) {
       ];
     },
   };
-  state.tick = () => state.callback(++state.frames * 16, state.frame);
+  state.tick = () => {
+    state.callback(++state.frames * 16, state.frame);
+    return window.app.xr.checking;
+  };
   state.select = () =>
     state.session.dispatchEvent(
       Object.assign(new Event('select'), {
@@ -293,28 +296,63 @@ export async function exerciseXR() {
   );
   check(app.pending == null, 'choose the first piece explicitly');
   button('nav button:last-child');
-  f.tick();
+  await f.tick();
+  f.select();
+  const checking = f.tick();
+  button('#cancel');
+  await checking;
+  check(f.deletes === 1, 'release provisional anchor after cancellation');
+  button('nav button:last-child');
+  await f.tick();
   f.select();
   button('#cancel');
   button('nav button:nth-child(2)');
-  f.tick();
+  await f.tick();
   check(!app.scene.items.length && app.pending === 1, 'cancel and change piece before placement');
   f.wall = true;
-  f.tick();
+  await f.tick();
   f.select();
-  f.tick();
+  await f.tick();
   check(!app.scene.items.length, 'reject vertical');
   f.wall = false;
   f.noHit = true;
-  f.tick();
+  await f.tick();
   f.select();
-  f.tick();
+  await f.tick();
   check(!app.scene.items.length, 'require hit');
   f.noHit = false;
-  f.tick();
-  check((await f.read()).solid > 0, 'reticle');
+  await f.tick();
+  const place = document.querySelector('#place');
+  check((await f.read()).solid > 0 && !place.disabled, 'reticle');
   f.select();
-  f.tick();
+  f.x = 0.9;
+  await f.tick();
+  await f.tick();
+  check(!app.scene.items.length && app.pending === 1, 'jump requires fresh confirmation');
+  f.x = -0.48;
+  await f.tick();
+  button('#place');
+  f.sensor(300);
+  await f.tick();
+  check(place.disabled && !(await f.read()).solid && !app.scene.items.length, 'occluded hit');
+  f.select();
+  await f.tick();
+  check(place.disabled && !app.scene.items.length, 'ignore select through foreground depth');
+  f.depth = null;
+  await f.tick();
+  check(!place.disabled && !app.scene.items.length, 'visible again requires confirmation');
+  f.frame.createAnchor = async (transform, space) => {
+    f.anchorPosition = transform.position.x;
+    f.anchorSpace = space.name;
+    return f.frame.getHitTestResults()[0].createAnchor();
+  };
+  f.select();
+  f.x += 0.01;
+  await f.tick();
+  check(f.anchorPosition === -0.48 && f.anchorSpace === 'local', 'anchor at confirmed pose');
+  delete f.frame.createAnchor;
+  f.x = -0.48;
+  await f.tick();
   const right = await f.read(1),
     left = await f.read();
   check(
@@ -378,22 +416,23 @@ export async function exerciseXR() {
   f.x = 0.53;
   const originalX = app.scene.current[0];
   f.noHit = true;
-  f.tick();
+  await f.tick();
   check(document.querySelector('#place').disabled, 'no placement target');
   f.select();
   f.noHit = false;
-  f.tick();
+  await f.tick();
   check(app.scene.current[0] === originalX && app.pending === -1, 'ignore select without a hit');
   for (const loss of ['noHit', 'lost', 'emulated']) {
     f.select();
     f[loss] = true;
-    f.tick();
+    await f.tick();
     f[loss] = false;
-    f.tick();
+    await f.tick();
     check(app.scene.current[0] === originalX && app.pending === -1, 'discard select on ' + loss);
   }
   f.select();
-  f.tick();
+  await f.tick();
+  await f.tick();
   const moved = await f.read();
   check(
     moved.x > left.x + 20 && Math.abs(app.scene.current[0] - 0.53) < 0.001,
@@ -424,6 +463,8 @@ export async function exerciseXR() {
   f.tick();
   check((await f.read()).solid > partial.solid + 100, 'aligned transformed UV');
   f.session.depthUsage = 'gpu-optimized';
+  button('#move');
+  f.x = -0.48;
   for (const format of ['r16uint', 'r32float', 'rg8unorm']) {
     f.sensor(300);
     const texture = f.device.createTexture({
@@ -440,11 +481,14 @@ export async function exerciseXR() {
       { bytesPerRow: floats ? 64 : 32 },
       [16, 8],
     );
-    f.tick();
-    check(!(await f.read()).solid, 'GPU depth ' + format);
+    await f.tick();
+    check(place.disabled && !(await f.read()).solid, 'GPU depth ' + format);
     texture.destroy();
   }
   f.depth = null;
+  await f.tick();
+  check(!place.disabled, 'GPU depth cleared');
+  button('#cancel');
   f.tick();
   check((await f.read()).solid === normal.solid, 'no stale depth');
   f.estimate = {
@@ -491,9 +535,9 @@ export async function exerciseXR() {
       },
     });
     button('nav button:nth-child(4)');
-    f.tick();
+    await f.tick();
     button('#place');
-    f.tick();
+    await f.tick();
     await f.read();
     check(app.scene.current[4] === 3, 'place a lamp first using the overlay');
     check(Math.abs(app.scene.current[3] - 0.35) < 0.001, 'hit orientation');
@@ -508,7 +552,7 @@ export async function exerciseXR() {
       'session cleanup',
     );
   }
-  check(f.cancels === 5 && f.deletes === 6, 'resource counts ' + f.cancels + ' ' + f.deletes);
+  check(f.cancels === 5 && f.deletes === 8, 'resource counts ' + f.cancels + ' ' + f.deletes);
   check(!message(), message());
   return {
     left,

@@ -99,7 +99,7 @@ export class Budget {
     this.fast = 0;
   }
   sample(ms) {
-    if (ms > 1500 || ms <= 0) return;
+    if (ms <= 0) return;
     this.slow = ms > 26 ? this.slow + 1 : 0;
     this.fast = ms < 19 ? this.fast + 1 : 0;
     if (this.slow >= 5) {

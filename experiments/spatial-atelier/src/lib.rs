@@ -188,11 +188,14 @@ fn distance(n: &Node, p: V, d: V) -> Option<f32> {
     (far >= near).then_some(near)
 }
 #[no_mangle]
-pub extern "C" fn pick(x: f32, y: f32, z: f32, dx: f32, dy: f32, dz: f32) -> i32 {
+pub extern "C" fn pick(x: f32, y: f32, z: f32, dx: f32, dy: f32, dz: f32, skip: i32) -> i32 {
     app(|a| {
         let mut best = 100.;
         let mut index = -1;
         for (i, item) in a.scene.now.items.iter().enumerate() {
+            if i as i32 == skip {
+                continue;
+            }
             let (s, c) = item.yaw.sin_cos();
             let local = |[x, y, z]: V| [c * x - s * z, y, s * x + c * z];
             let origin = local([x - item.pos[0], y - item.pos[1], z - item.pos[2]]);
@@ -243,14 +246,15 @@ mod tests {
     fn editing() {
         init();
         assert!(edit(3, 0, 0., 0., -2.));
-        assert_eq!(pick(0., 0.4, 0., 0., 0., -1.), 0);
+        assert_eq!(pick(0., 0.4, 0., 0., 0., -1., -1), 0);
+        assert_eq!(pick(0., 0.4, 0., 0., 0., -1., 0), -1);
         edit(5, 0, 4., 0., -2.);
-        assert_eq!(pick(0., 0.4, 0., 0., 0., -1.), -1);
+        assert_eq!(pick(0., 0.4, 0., 0., 0., -1., -1), -1);
         anchor(1, 2., 0., -2., 0.);
         edit(0, 0, 0., 0., 0.);
-        assert_eq!(pick(2., 0.4, 0., 0., 0., -1.), 0);
+        assert_eq!(pick(2., 0.4, 0., 0., 0., -1., -1), 0);
         edit(1, 0, 0., 0., 0.);
-        assert_eq!(pick(4., 0.4, 0., 0., 0., -1.), 0);
+        assert_eq!(pick(4., 0.4, 0., 0., 0., -1., -1), 0);
         for _ in 1..MAX {
             assert!(edit(3, 1, 0., 0., 0.));
         }

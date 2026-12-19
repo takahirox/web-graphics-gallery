@@ -6,6 +6,7 @@ const $ = (selector) => document.querySelector(selector);
 const canvas = $('canvas'),
   root = $('main');
 const error = (message) => {
+  if (app.lost) message = 'Graphics device lost. Reload to reconnect.';
   $('#error').textContent = message;
   $('#error').hidden = !message;
 };
@@ -15,6 +16,7 @@ function home() {
 export const app = { orbit: home(), budget: new Budget(), dusk: false, pending: null };
 
 function ui() {
+  if (app.lost) return;
   const { scene: s, pending } = app;
   const editing = pending == null && s.selected >= 0;
   const kind = pending >= 0 && pending != null ? pending : s.current[4];
@@ -47,6 +49,7 @@ function ui() {
   invalidate();
 }
 function act(op, arg, p) {
+  if (app.lost) return false;
   app.pending = null;
   const ok = app.scene.edit(op, arg, p);
   error(ok ? '' : 'The room holds up to 16 pieces.');
@@ -54,6 +57,7 @@ function act(op, arg, p) {
   return ok;
 }
 function choose(i) {
+  if (app.lost) return;
   error('');
   app.pending = app.pending === i ? null : i;
   ui();
@@ -76,7 +80,7 @@ function tap(u = 0.5, v = 0.5) {
   const { scene: s, orbit } = app;
   const { eye, ray } = camera(orbit, canvas.width, canvas.height);
   const d = ray(u, v);
-  const index = s.w.pick(...eye, ...d);
+  const index = s.w.pick(...eye, ...d, app.pending === -1 ? s.selected : -1);
   if (app.pending == null) {
     act('select', index);
     return;
@@ -121,6 +125,7 @@ const controls = {
   select: (i) => act('select', i),
   cycle: () => choose(((app.pending ?? app.scene.current[4] ?? -1) + 1) % catalog.length),
   tracked(hit, tracking) {
+    if (app.lost) return;
     $('#place').disabled = !hit;
     const text = hit ? 'Place' : tracking ? 'Aim at a surface' : 'Tracking lost';
     if ($('#place').textContent !== text) $('#place').textContent = text;
@@ -143,18 +148,28 @@ export function draw(options = {}) {
     ...options,
   });
 }
-let queued = false,
-  last = 0;
+let dirty = false,
+  queued = false,
+  last;
 function invalidate() {
-  if (queued || app.ar || app.lost) return;
+  if (app.ar || app.lost) return;
+  dirty = true;
+  if (queued) return;
   queued = true;
-  requestAnimationFrame((time) => {
+  requestAnimationFrame(render);
+}
+function render(time) {
+  // One idle callback ends the run, regardless of how long a busy frame took.
+  if (!dirty || app.ar || app.lost) {
     queued = false;
-    if (app.ar || app.lost) return;
-    if (time - last < 250) app.budget.sample(time - last);
-    last = time;
-    draw();
-  });
+    last = undefined;
+    return;
+  }
+  dirty = false;
+  if (last != null) app.budget.sample(time - last);
+  last = time;
+  draw();
+  requestAnimationFrame(render);
 }
 function inputs() {
   const on = (name, fn) => ($('#' + name).onclick = fn);
@@ -233,7 +248,7 @@ function inputs() {
     dragged = pointers.size > 1;
   };
   canvas.onpointermove = (e) => {
-    if (!pointers.has(e.pointerId)) return;
+    if (app.lost || !pointers.has(e.pointerId)) return;
     const [x, y] = pointers.get(e.pointerId);
     const dx = e.clientX - x,
       dy = e.clientY - y;
@@ -255,7 +270,8 @@ function inputs() {
   };
   canvas.onpointerup = (e) => {
     pointers.delete(e.pointerId);
-    if (!app.ar && !dragged) tap(e.clientX / canvas.clientWidth, e.clientY / canvas.clientHeight);
+    if (!app.lost && !app.ar && !dragged)
+      tap(e.clientX / canvas.clientWidth, e.clientY / canvas.clientHeight);
   };
   canvas.onpointercancel = (e) => {
     pointers.delete(e.pointerId);
@@ -266,6 +282,7 @@ function inputs() {
     zoom(Math.exp(e.deltaY * 0.001));
   };
   window.addEventListener('keydown', (e) => {
+    if (app.lost) return;
     if (e.key === 'Escape') {
       $('aside').hidden = true;
       app.pending = null;
@@ -292,6 +309,7 @@ function inputs() {
     }
   });
   window.addEventListener('resize', invalidate);
+  document.addEventListener('visibilitychange', () => (last = undefined));
 }
 async function init() {
   const { device, canEnter, info } = await adapter();
@@ -316,11 +334,12 @@ async function init() {
     scene: studio,
     xr: new Immersion(renderer, controls),
   });
-  device.lost.then(async () => {
+  device.lost.then(() => {
     app.lost = true;
-    $('#ar').disabled = true;
-    await app.xr.stop();
-    error('Graphics device lost. Reload to reconnect.');
+    canvas.inert = true;
+    for (const button of root.querySelectorAll('button:not(#help, #close)')) button.disabled = true;
+    error();
+    app.xr.stop();
   });
   device.onuncapturederror = (e) => {
     error('Graphics error. ' + e.error.message);
