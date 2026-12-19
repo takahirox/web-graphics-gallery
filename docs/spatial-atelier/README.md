@@ -86,8 +86,8 @@ can return broad patches of proxy color. No temporal history is reused.
 include the clear margin outside the 176 × 120 viewport.
 
 - The two views produced 1,517 and 1,407 solid pixels. In the first view
-  20,254 pixels remained fully transparent. Moving the chair shifted the
-  mean x of the shadow from 72.36 to 121.32 pixels. Readback checks both
+  20,740 pixels remained fully transparent. Moving the chair shifted the
+  mean x of the shadow from 75.79 to 123.37 pixels. Readback checks both
   unmodified background and attenuation beneath the chair.
 - A 0.30 m foreground removed every solid and shadow pixel. A 9 m surface,
   zeros and a subsequent missing depth frame preserved the object. Flipping
@@ -96,12 +96,18 @@ include the clear margin outside the 176 × 120 viewport.
 - Changing the primary light and harmonics moved the filtered light toward
   the new direction and changed the sum of red minus blue over solid pixels
   from 151,427 to 214,185. The first step stayed below the target intensity.
-- Denial, opaque passthrough, layer creation failure, a vertical surface,
-  missing hits, tracking loss, emulated position, a hidden session, missing
-  light and depth, selection without an overlay, repeated exit and re-entry,
-  missing binding, unavailable WebGPU and device destruction have explicit
-  tests. Five started sessions canceled five hit sources and deleted six
-  anchors. Two additional sessions ended before setup completed.
+- A select without a hit left the chair in place when the hit returned.
+  A missing hit, lost tracking or an emulated pose after confirmation also
+  required a fresh select. In a separate touch-emulated session, taps on
+  the overlay canceled the sofa, placed a vase first, changed its rotation,
+  finish and position, deleted it, restored it and cleared the room.
+- The lifecycle fixture rejected opaque passthrough, a missing DOM overlay
+  and layer creation failure before entry. Five successful sessions canceled
+  five hit sources and deleted six anchors. Tests also cover permission and
+  feature rejection, a vertical surface, visibility changes, missing light
+  and depth, a missing binding, unavailable WebGPU and device destruction.
+  Rejecting XR device creation left AR disabled and the studio editable.
+  Clearing its furniture changed the rendered canvas with controls hidden.
 
 There was no physical AR phone or headset available. Camera alignment,
 real light units, physical placement accuracy, drift, native permissions,

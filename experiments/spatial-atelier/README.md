@@ -68,15 +68,15 @@ describe experimental configurations.
 
 1. Choose **Enter AR** and allow immersive access. A browser can advertise
    sessions yet reject the combination of required features. A setup error
-   returns to the studio. The app requires alpha-blended passthrough.
-2. Scan a flat floor or tabletop. The sofa is queued initially. Choose a
-   piece and aim the center ring at a horizontal surface. Tap or use the
-   primary select action. A tracked hit is required on the placement frame.
+   returns to the studio. The app requires alpha-blended passthrough and a
+   DOM overlay so all editing tools are available without a controller.
+2. Choose any piece and aim at a flat floor or tabletop. Tap **Place** or
+   use the primary select action when the ring appears. If tracking or the
+   hit is lost, wait for the ring to return and confirm again.
 3. Walk around to inspect. Tap a piece to select it via the input target
    ray. Use the overlay tools as in the studio. **Move** waits for a new
-   hit. Controller squeeze cycles the catalog. Without DOM overlay, select
-   empty space to queue the next piece, or select the current piece again
-   to queue a move. Full swatches, rotation and history require the overlay.
+   hit. **Cancel** abandons a placement or move. Controller squeeze also
+   cycles the catalog.
 4. Use **Exit AR** or the system exit control. Re-entry starts a fresh room.
 
 ### Capabilities and limits
@@ -90,12 +90,13 @@ describe experimental configurations.
 
 The [binding draft](https://immersive-web.github.io/webxr-webgpu-binding/)
 requires the adapter to be requested with `xrCompatible: true`. The app
-checks the binding, immersive session support and that adapter before
-offering entry. The user gesture requests `immersive-ar` with required
-`webgpu` and `hit-test`. It negotiates optional anchors, DOM overlay,
-light estimation and depth. Each XR animation frame gets a local viewer
-pose and per-view subimage, viewport, color and depth views using the
-returned descriptor. The binding already supplies projection matrices
+checks the binding, immersive session support and XR device creation before
+offering entry. If XR initialization fails at startup, the studio tries a
+standard WebGPU adapter with AR disabled. The user gesture requests
+`immersive-ar` with required `webgpu`, `hit-test` and `dom-overlay`.
+Anchors, light estimation and depth are optional. Each XR animation frame
+gets a local viewer pose and per-view subimage, viewport, color and depth
+views using the returned descriptor. The binding supplies projection matrices
 with a zero-to-one depth range. The app submits each eye before overwriting
 its uniforms. Projection color clears to transparent black and stores
 premultiplied output. Solid pieces write depth. Rings and shadows depth

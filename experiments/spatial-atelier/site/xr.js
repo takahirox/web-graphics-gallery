@@ -1,25 +1,27 @@
 import { Budget, unit } from './scene.js';
 
-export async function adapter() {
-  if (!navigator.gpu)
-    throw Error('WebGPU is required. Use HTTPS and a browser with WebGPU enabled.');
-  let xr;
-  try {
-    if (window.XRGPUBinding && (await navigator.xr?.isSessionSupported('immersive-ar'))) {
-      xr = await navigator.gpu.requestAdapter({ xrCompatible: true });
-    }
-  } catch {
-    /* A permissions policy can prevent even the support query. */
-  }
-  const gpu = xr || (await navigator.gpu.requestAdapter());
+async function createDevice(gpu, canEnter) {
   if (!gpu)
     throw Error('No WebGPU adapter available. Check hardware acceleration and browser support.');
   const features = gpu.features.has('timestamp-query') ? ['timestamp-query'] : [];
   return {
     device: await gpu.requestDevice({ requiredFeatures: features }),
-    canEnter: !!xr,
+    canEnter,
     info: gpu.info,
   };
+}
+export async function adapter() {
+  if (!navigator.gpu)
+    throw Error('WebGPU is required. Use HTTPS and a browser with WebGPU enabled.');
+  try {
+    if (window.XRGPUBinding && (await navigator.xr?.isSessionSupported('immersive-ar'))) {
+      const xr = await navigator.gpu.requestAdapter({ xrCompatible: true });
+      if (xr) return await createDevice(xr, true);
+    }
+  } catch {
+    // XR support queries and device creation can fail independently of studio WebGPU.
+  }
+  return createDevice(await navigator.gpu.requestAdapter(), false);
 }
 const xyz = (p) => [p.x, p.y, p.z];
 const vector = (m, v) => v.map((_, i) => m[i] * v[0] + m[i + 4] * v[1] + m[i + 8] * v[2]);
@@ -68,8 +70,8 @@ export class Immersion {
     this.starting = true;
     try {
       const session = await this.api.requestSession('immersive-ar', {
-        requiredFeatures: ['webgpu', 'hit-test'],
-        optionalFeatures: ['anchors', 'light-estimation', 'depth-sensing', 'dom-overlay'],
+        requiredFeatures: ['webgpu', 'hit-test', 'dom-overlay'],
+        optionalFeatures: ['anchors', 'light-estimation', 'depth-sensing'],
         domOverlay: { root },
         depthSensing: {
           usagePreference: this.Binding.prototype.getDepthInformation
@@ -90,6 +92,7 @@ export class Immersion {
       this.last = 0;
       if (session.environmentBlendMode !== 'alpha-blend')
         throw Error('AR requires alpha-blended passthrough.');
+      if (!session.domOverlayState) throw Error('AR requires a DOM overlay for editing.');
       const binding = (this.binding = new this.Binding(session, this.renderer.device));
       const colorFormat = (this.format = binding.getPreferredColorFormat());
       this.layer = binding.createProjectionLayer({
@@ -124,30 +127,20 @@ export class Immersion {
       }
       listen(space, 'reset', () => this.stop('Tracking origin changed. Start AR again.'));
       listen(session, 'visibilitychange', () => {
-        this.place = false;
+        this.clearTarget();
         this.tracking = false;
+        this.controls.tracked(false, false);
       });
       listen(session, 'select', (event) => {
         if (!this.tracking || session.visibilityState !== 'visible') return;
         if (this.controls.pending() != null) {
-          this.place = true;
+          this.confirm();
           return;
         }
         const m = event.frame.getPose(event.inputSource.targetRaySpace, space)?.transform.matrix;
         if (!m) return;
         const scene = this.renderer.scene;
         const index = scene.w.pick(m[12], m[13], m[14], -m[8], -m[9], -m[10]);
-        if (!session.domOverlayState) {
-          // Minimal select-only editing for devices without browser overlays.
-          if (index < 0) {
-            this.controls.cycle();
-            return;
-          }
-          if (index === scene.selected) {
-            this.controls.move();
-            return;
-          }
-        }
         this.controls.select(index);
       });
       listen(session, 'squeeze', () => this.controls.cycle());
@@ -167,7 +160,9 @@ export class Immersion {
       const message =
         e.name === 'NotAllowedError'
           ? 'AR access denied. Allow immersive sessions and try again.'
-          : 'Cannot start WebGPU AR. ' + e.message;
+          : e.name === 'NotSupportedError'
+            ? 'AR requires WebGPU composition, hit testing and a DOM overlay for editing.'
+            : 'Cannot start WebGPU AR. ' + e.message;
       await this.stop(message);
     } finally {
       this.starting = false;
@@ -194,9 +189,16 @@ export class Immersion {
     this.renderer.clear();
     optional(() => this.layer?.destroy());
     this.source = this.probe = this.layer = this.session = this.binding = this.space = null;
-    this.ending = this.place = this.tracking = false;
+    this.clearTarget();
+    this.ending = this.tracking = false;
     if (this.active) this.controls.leave();
     this.active = false;
+  }
+  clearTarget() {
+    this.canPlace = this.confirmed = false;
+  }
+  confirm() {
+    if (this.canPlace && this.session.visibilityState === 'visible') this.confirmed = true;
   }
   anchor(result, angle) {
     const session = this.session;
@@ -232,8 +234,9 @@ export class Immersion {
     const visible = session.visibilityState === 'visible';
     const pose = visible && frame.getViewerPose(space);
     this.tracking = !!pose && !pose.emulatedPosition;
-    const place = this.place;
-    this.place = false;
+    // Confirm only if both the displayed frame and the next frame have a tracked hit.
+    const place = this.confirmed;
+    this.clearTarget();
     if (!pose) {
       this.controls.tracked(false, false);
       return;
@@ -272,7 +275,8 @@ export class Immersion {
         }
       }
     }
-    this.controls.tracked(!!hit, this.tracking);
+    this.canPlace = !!hit;
+    this.controls.tracked(this.canPlace, this.tracking);
     for (const view of pose.views) {
       const sub = binding.getViewSubImage(this.layer, view);
       const descriptor = sub.getViewDescriptor();

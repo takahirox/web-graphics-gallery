@@ -22,6 +22,7 @@ function ui() {
   $('#editing').hidden = !editing;
   $('#place').hidden = pending == null;
   $('#cancel').hidden = editing;
+  if (app.ar) app.xr.clearTarget();
   $('#place').disabled = !!app.ar;
   if (kind != null) {
     const [name, size, color] = catalog[kind];
@@ -98,7 +99,7 @@ function tap(u = 0.5, v = 0.5) {
 }
 function setAR(value) {
   app.ar = value;
-  app.pending = value ? 0 : null;
+  app.pending = null;
   root.classList.toggle('xr', value);
   $('aside').hidden = true;
   $('#ar').textContent = value ? 'Exit AR' : 'Enter AR';
@@ -119,7 +120,6 @@ const controls = {
   commit,
   select: (i) => act('select', i),
   cycle: () => choose(((app.pending ?? app.scene.current[4] ?? -1) + 1) % catalog.length),
-  move: () => choose(-1),
   tracked(hit, tracking) {
     $('#place').disabled = !hit;
     const text = hit ? 'Place' : tracking ? 'Aim at a surface' : 'Tracking lost';
@@ -186,7 +186,7 @@ function inputs() {
     ui();
   });
   on('place', () => {
-    if (app.ar) app.xr.place = true;
+    if (app.ar) app.xr.confirm();
     else tap();
   });
   on('home', () => {
@@ -255,7 +255,7 @@ function inputs() {
   };
   canvas.onpointerup = (e) => {
     pointers.delete(e.pointerId);
-    if (!dragged) tap(e.clientX / canvas.clientWidth, e.clientY / canvas.clientHeight);
+    if (!app.ar && !dragged) tap(e.clientX / canvas.clientWidth, e.clientY / canvas.clientHeight);
   };
   canvas.onpointercancel = (e) => {
     pointers.delete(e.pointerId);
@@ -330,7 +330,7 @@ async function init() {
     $('#ar').textContent = 'Enter AR';
     $('#ar').disabled = false;
     $('#support').textContent =
-      'Enter AR and allow access. Hit testing and WebGPU composition must both be available.';
+      'Enter AR and allow access. AR needs WebGPU composition, hit testing and a DOM overlay for editing.';
   }
   inputs();
   ui();

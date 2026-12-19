@@ -1,7 +1,7 @@
 // Installed before main.js in a dedicated Playwright tab. The session, sensor
 // readings and poses are synthetic. Textures, pipelines, shaders and input
 // handlers belong to the same device and application as the studio.
-export function installXR() {
+export function installXR({ rejectDevice = false } = {}) {
   const state = (window.fixture = {
     ends: 0,
     cancels: 0,
@@ -13,14 +13,21 @@ export function installXR() {
   const gpu = navigator.gpu;
   const request = gpu.requestAdapter.bind(gpu);
   Object.defineProperty(gpu, 'requestAdapter', {
-    value: (opts) => {
+    value: async (opts) => {
       state.compatible = opts?.xrCompatible;
-      return request();
+      const adapter = await request();
+      if (rejectDevice && opts?.xrCompatible) {
+        adapter.requestDevice = async () => {
+          state.deviceRejected = true;
+          throw new Error('XR device unavailable');
+        };
+      }
+      return adapter;
     },
   });
   const identity = () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   class Session extends EventTarget {
-    domOverlayState = { type: 'screen' };
+    domOverlayState = state.noOverlay ? null : { type: 'screen' };
     visibilityState = 'visible';
     environmentBlendMode = state.blend ?? 'alpha-blend';
     depthUsage = 'cpu-optimized';
@@ -63,8 +70,10 @@ export function installXR() {
         state.mode = mode;
         state.required = opts.requiredFeatures;
         state.optional = opts.optionalFeatures;
+        state.overlay = opts.domOverlay?.root;
         state.depthOptions = opts.depthSensing;
         if (state.deny) throw new DOMException('denied', 'NotAllowedError');
+        if (state.unsupported) throw new DOMException('unsupported', 'NotSupportedError');
         return (state.session = new Session());
       },
     },
@@ -252,10 +261,18 @@ export async function exerciseXR() {
   await start();
   check(!app.ar && message().includes('denied'), 'permission denial');
   f.deny = false;
+  f.unsupported = true;
+  await start();
+  check(!app.ar && message().includes('overlay'), 'required features unavailable');
+  f.unsupported = false;
   f.blend = 'opaque';
   await start();
   check(!app.ar && message().includes('alpha'), 'opaque rejected');
   f.blend = null;
+  f.noOverlay = true;
+  await start();
+  check(!app.xr.session && app.scene === app.studio && message().includes('overlay'), 'no overlay');
+  f.noOverlay = false;
   f.fail = true;
   await start();
   check(!app.ar && message().includes('layer'), 'binding failure');
@@ -263,10 +280,9 @@ export async function exerciseXR() {
   await start();
   check(app.ar && f.mode === 'immersive-ar' && f.viewer === 'viewer', 'session setup');
   check(
-    f.required.join() === 'webgpu,hit-test' &&
-      ['depth-sensing', 'light-estimation', 'anchors', 'dom-overlay'].every((k) =>
-        f.optional.includes(k),
-      ),
+    ['webgpu', 'hit-test', 'dom-overlay'].every((k) => f.required.includes(k)) &&
+      f.overlay === document.querySelector('main') &&
+      ['depth-sensing', 'light-estimation', 'anchors'].every((k) => f.optional.includes(k)),
     'features',
   );
   check(
@@ -275,6 +291,14 @@ export async function exerciseXR() {
       f.config.depthStencilFormat === 'depth24plus',
     'composition',
   );
+  check(app.pending == null, 'choose the first piece explicitly');
+  button('nav button:last-child');
+  f.tick();
+  f.select();
+  button('#cancel');
+  button('nav button:nth-child(2)');
+  f.tick();
+  check(!app.scene.items.length && app.pending === 1, 'cancel and change piece before placement');
   f.wall = true;
   f.tick();
   f.select();
@@ -289,7 +313,6 @@ export async function exerciseXR() {
   f.noHit = false;
   f.tick();
   check((await f.read()).solid > 0, 'reticle');
-  button('nav button:nth-child(2)');
   f.select();
   f.tick();
   const right = await f.read(1),
@@ -298,7 +321,10 @@ export async function exerciseXR() {
     left.solid > 200 && left.shadow > 50 && left.empty > 14000 && left.solid !== right.solid,
     'tracked stereo pixels ' + JSON.stringify([left, right]),
   );
-  check(Math.abs(app.scene.current[0] + 0.48) < 0.001, 'metre translation');
+  check(
+    app.scene.current[4] === 1 && Math.abs(app.scene.current[0] + 0.48) < 0.001,
+    'chair placement',
+  );
   // Each hit supplies only its own receiver. Neither patch may cast the
   // other piece's shadow or replace furniture where the projections overlap.
   const chair = f.pixels;
@@ -350,8 +376,23 @@ export async function exerciseXR() {
   check(app.scene.selected === 0, 'target ray picking');
   button('#move');
   f.x = 0.53;
+  const originalX = app.scene.current[0];
+  f.noHit = true;
   f.tick();
-  button('#place');
+  check(document.querySelector('#place').disabled, 'no placement target');
+  f.select();
+  f.noHit = false;
+  f.tick();
+  check(app.scene.current[0] === originalX && app.pending === -1, 'ignore select without a hit');
+  for (const loss of ['noHit', 'lost', 'emulated']) {
+    f.select();
+    f[loss] = true;
+    f.tick();
+    f[loss] = false;
+    f.tick();
+    check(app.scene.current[0] === originalX && app.pending === -1, 'discard select on ' + loss);
+  }
+  f.select();
   f.tick();
   const moved = await f.read();
   check(
@@ -449,18 +490,17 @@ export async function exerciseXR() {
         throw Error('No depth');
       },
     });
-    if (i === 0) f.session.domOverlayState = null;
+    button('nav button:nth-child(4)');
     f.tick();
-    f.select();
+    button('#place');
     f.tick();
     await f.read();
+    check(app.scene.current[4] === 3, 'place a lamp first using the overlay');
     check(Math.abs(app.scene.current[3] - 0.35) < 0.001, 'hit orientation');
     check(!app.xr.probe && app.scene.items.length === 8, 'optional features unavailable');
     if (i === 0) {
-      f.select();
-      check(app.pending === -1, 'select-only move without overlay');
       f.session.dispatchEvent(new Event('squeeze'));
-      check(app.pending === 0, 'controller cycles catalogue');
+      check(app.pending === 4, 'controller cycles catalogue');
     }
     await start();
     check(
