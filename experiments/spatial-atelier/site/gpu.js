@@ -69,6 +69,11 @@ export class Renderer {
     if (type === 'uint') code = code.replace('texture_2d<f32>', 'texture_2d<u32>');
 
     const module = device.createShaderModule({ code });
+    // Overlapping black shadow patches keep the stronger attenuation.
+    const shadowBlend = {
+      color: {},
+      alpha: { operation: 'max', srcFactor: 'one', dstFactor: 'one' },
+    };
     const pipeline = (entryPoint, fragment = 'shade') =>
       device.createRenderPipeline({
         layout,
@@ -93,7 +98,7 @@ export class Renderer {
           module,
           entryPoint: fragment,
           constants: { packedDepth: type === 'rg' },
-          targets: [{ format }],
+          targets: [{ format, blend: ar && entryPoint === 'room' ? shadowBlend : undefined }],
         },
         multisample: { count },
         depthStencil: {
@@ -231,6 +236,12 @@ export class Renderer {
     pass.setViewport(x, y, width, height, 0, 1);
     pass.setBindGroup(0, group);
     if (!blank) {
+      // XR receivers have no known physical boundaries. Draw them underneath
+      // furniture without writing depth, even when a hit is above the floor.
+      if (mode === 1 && items.length) {
+        pass.setPipeline(pipe.room);
+        pass.draw(6, items.length / 8);
+      }
       pass.setPipeline(pipe.furniture);
       pass.setVertexBuffer(0, this.vertices);
       pass.setIndexBuffer(this.indices, 'uint32');
@@ -238,9 +249,9 @@ export class Renderer {
         const k = items[i + 4] * 2;
         pass.drawIndexed(this.ranges[k + 1], 1, this.ranges[k], 0, i / 8);
       }
-      if (mode === 0 || (mode === 1 && items.length)) {
+      if (mode === 0) {
         pass.setPipeline(pipe.room);
-        pass.draw(6, mode === 1 ? items.length / 8 : 5);
+        pass.draw(6, 5);
       }
       if (hit) {
         pass.setPipeline(pipe.marker);

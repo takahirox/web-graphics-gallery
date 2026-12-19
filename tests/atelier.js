@@ -122,7 +122,31 @@ async function interaction(touch) {
   await tap('#close');
   await page.evaluate(() => document.activeElement.blur());
   await capture(page, touch ? 'touch' : 'studio');
-  if (!touch) await images(page);
+  if (!touch) {
+    await images(page);
+    const furnished = (await state()).items;
+    await tap('nav button:last-child');
+    for (const [x, y] of [[770, 300], [445, 460]]) {
+      await point(x, y); // Cabinet front, then table pedestal.
+      assert.deepEqual((await state()).items, furnished);
+      assert.equal(await page.evaluate(() => app.pending), 5);
+    }
+    await point(445, 400); // Disc top.
+    assert.equal((await state()).items.length, 56);
+    assert.ok(Math.abs((await state()).items[49] - 0.373) < 0.001);
+    await tap('#move');
+    await point(770, 272); // Cabinet top.
+    assert.ok(Math.abs((await state()).items[49] - 0.716) < 0.001);
+    await tap('#delete');
+    await point(770, 300);
+    assert.equal((await state()).selected, 4);
+    for (let i = 0; i < 3; i++) await tap('#right');
+    await tap('nav button:last-child');
+    await point(885, 275); // On the rotated front, inside the unrotated bounds.
+    assert.equal((await state()).items.length, 48);
+    await point(760, 280); // Inside the rotated top, outside its unrotated bounds.
+    assert.ok(Math.abs((await state()).items[49] - 0.716) < 0.001);
+  }
   await tap('#reset');
   assert.equal((await state()).items.length, 0);
   const [x, y] = touch ? [170, 422] : [452, 392];
