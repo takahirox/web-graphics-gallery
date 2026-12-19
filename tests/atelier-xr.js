@@ -1,0 +1,458 @@
+// Installed before main.js in a dedicated Playwright tab. The session, sensor
+// readings and poses are synthetic. Textures, pipelines, shaders and input
+// handlers belong to the same device and application as the studio.
+export function installXR() {
+  const state = (window.fixture = {
+    ends: 0,
+    cancels: 0,
+    deletes: 0,
+    descriptors: 0,
+    views: 0,
+    frames: 0,
+  });
+  const gpu = navigator.gpu;
+  const request = gpu.requestAdapter.bind(gpu);
+  Object.defineProperty(gpu, 'requestAdapter', {
+    value: (opts) => {
+      state.compatible = opts?.xrCompatible;
+      return request();
+    },
+  });
+  const identity = () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  class Session extends EventTarget {
+    domOverlayState = { type: 'screen' };
+    visibilityState = 'visible';
+    environmentBlendMode = state.blend ?? 'alpha-blend';
+    depthUsage = 'cpu-optimized';
+    requestReferenceSpace(name) {
+      return Object.assign(new EventTarget(), { name });
+    }
+    requestHitTestSource({ space }) {
+      state.viewer = space.name;
+      return {
+        cancel() {
+          state.cancels++;
+        },
+      };
+    }
+    requestLightProbe() {
+      return state.missing
+        ? Promise.reject(new Error('Unavailable'))
+        : Promise.resolve({ probeSpace: {} });
+    }
+    updateRenderState({ layers }) {
+      state.layer = layers[0];
+    }
+    requestAnimationFrame(callback) {
+      state.callback = callback;
+    }
+    async end() {
+      this.dispatchEvent(new Event('end'));
+      state.ends++;
+      state.callback = null;
+      state.color?.destroy();
+      state.z?.destroy();
+    }
+  }
+  Object.defineProperty(navigator, 'xr', {
+    value: {
+      async isSessionSupported(mode) {
+        return mode === 'immersive-ar';
+      },
+      async requestSession(mode, opts) {
+        state.mode = mode;
+        state.required = opts.requiredFeatures;
+        state.optional = opts.optionalFeatures;
+        state.depthOptions = opts.depthSensing;
+        if (state.deny) throw new DOMException('denied', 'NotAllowedError');
+        return (state.session = new Session());
+      },
+    },
+  });
+  window.XRGPUBinding = class {
+    constructor(session, device) {
+      if (session !== state.session) throw Error('wrong session');
+      state.device = device;
+    }
+    getPreferredColorFormat() {
+      return 'rgba8unorm';
+    }
+    createProjectionLayer(options) {
+      if (state.fail) throw Error('No layer');
+      state.config = options;
+      const make = (format) =>
+        state.device.createTexture({
+          size: [192, 128, 2],
+          format,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+      state.color = make(options.colorFormat);
+      state.z = make(options.depthStencilFormat);
+      return {};
+    }
+    getDepthInformation() {
+      return state.depth;
+    }
+    getViewSubImage(layer, view) {
+      if (layer !== state.layer) throw Error('wrong layer');
+      state.views++;
+      return {
+        colorTexture: state.color,
+        depthStencilTexture: state.z,
+        viewport: { x: 8, y: 4, width: 176, height: 120 },
+        getViewDescriptor() {
+          state.descriptors++;
+          return { dimension: '2d', baseArrayLayer: view.index, arrayLayerCount: 1 };
+        },
+      };
+    }
+  };
+  state.x = -0.48;
+  state.frame = {
+    getViewerPose(space) {
+      if (space.name !== 'local') throw Error('wrong reference space');
+      if (state.lost) return null;
+      return { views: state.eyes, emulatedPosition: state.emulated };
+    },
+    getDepthInformation() {
+      return state.depth;
+    },
+    getLightEstimate() {
+      return state.estimate;
+    },
+    getPose(space) {
+      const matrix = identity();
+      matrix[12] = state.x;
+      matrix[13] = 0.4;
+      matrix[14] = 1;
+      return {
+        transform: {
+          matrix,
+          position: { x: state.adjusted ?? state.x, y: 0, z: 0 },
+          inverse: { matrix: identity() },
+        },
+      };
+    },
+    getHitTestResults() {
+      if (state.noHit) return [];
+      const matrix = identity();
+      if (state.wall) matrix[5] = 0;
+      if (state.yaw) {
+        matrix[0] = matrix[10] = Math.cos(state.yaw);
+        matrix[8] = Math.sin(state.yaw);
+        matrix[2] = -matrix[8];
+      }
+      return [
+        {
+          getPose: () => ({ transform: { matrix, position: { x: state.x, y: 0, z: 0 } } }),
+          createAnchor: async () => {
+            state.anchor = {
+              anchorSpace: {},
+              delete() {
+                state.deletes++;
+              },
+            };
+            return state.anchor;
+          },
+        },
+      ];
+    },
+  };
+  state.tick = () => state.callback(++state.frames * 16, state.frame);
+  state.select = () =>
+    state.session.dispatchEvent(
+      Object.assign(new Event('select'), {
+        frame: state.frame,
+        inputSource: { targetRaySpace: {} },
+      }),
+    );
+  state.read = async (layer = 0) => {
+    const device = state.device;
+    const size = 192 * 128 * 4;
+    const buffer = device.createBuffer({
+      size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer(
+      { texture: state.color, origin: [0, 0, layer] },
+      { buffer, bytesPerRow: 192 * 4 },
+      [192, 128],
+    );
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const pixels = new Uint8ClampedArray(buffer.getMappedRange()).slice();
+    buffer.unmap();
+    buffer.destroy();
+    let solid = 0,
+      shadow = 0,
+      empty = 0,
+      x = 0,
+      tint = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const a = pixels[i + 3];
+      if (a === 255) {
+        solid++;
+        tint += pixels[i] - pixels[i + 2];
+      } else if (a > 0) {
+        shadow++;
+        x += (i / 4) % 192;
+      } else empty++;
+    }
+    state.pixels = pixels;
+    return { solid, shadow, empty, x: x / shadow, tint };
+  };
+  state.sensor = (mm, flip = false) => {
+    const matrix = identity();
+    if (flip) {
+      matrix[0] = -1;
+      matrix[12] = 1;
+    }
+    state.depth = {
+      width: 16,
+      height: 8,
+      rawValueToMeters: 0.001,
+      normDepthBufferFromNormView: { matrix },
+      data: Uint16Array.from({ length: 128 }, (_, i) =>
+        Array.isArray(mm) ? mm[Number(i % 16 >= 8)] : mm,
+      ).buffer,
+    };
+  };
+}
+
+export async function exerciseXR() {
+  const f = window.fixture;
+  const { camera } = await import('./scene.js');
+  const { app } = await import('./main.js');
+  const check = (value, why) => {
+    if (!value) throw Error(why);
+  };
+  const button = (name) => document.querySelector(name).click();
+  const start = async () => {
+    button('#ar');
+    while (document.querySelector('#ar').disabled)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const eye = (index, az) => {
+    const {
+      view,
+      eye: [x, y, z],
+      projection,
+    } = camera({ az, el: 0.36, r: 3.2, target: [0, 0.38, 0] }, 176, 120);
+    return {
+      index,
+      projectionMatrix: projection,
+      transform: { position: { x, y, z }, inverse: { matrix: view } },
+    };
+  };
+  f.eyes = [eye(0, 0), eye(1, 0.28)];
+  const message = () => document.querySelector('#error').textContent;
+  check(f.compatible, 'XR adapter');
+  f.deny = true;
+  await start();
+  check(!app.ar && message().includes('denied'), 'permission denial');
+  f.deny = false;
+  f.blend = 'opaque';
+  await start();
+  check(!app.ar && message().includes('alpha'), 'opaque rejected');
+  f.blend = null;
+  f.fail = true;
+  await start();
+  check(!app.ar && message().includes('layer'), 'binding failure');
+  f.fail = false;
+  await start();
+  check(app.ar && f.mode === 'immersive-ar' && f.viewer === 'viewer', 'session setup');
+  check(
+    f.required.join() === 'webgpu,hit-test' &&
+      ['depth-sensing', 'light-estimation', 'anchors', 'dom-overlay'].every((k) =>
+        f.optional.includes(k),
+      ),
+    'features',
+  );
+  check(
+    f.depthOptions.matchDepthView &&
+      f.layer.blendTextureSourceAlpha &&
+      f.config.depthStencilFormat === 'depth24plus',
+    'composition',
+  );
+  f.wall = true;
+  f.tick();
+  f.select();
+  f.tick();
+  check(!app.scene.items.length, 'reject vertical');
+  f.wall = false;
+  f.noHit = true;
+  f.tick();
+  f.select();
+  f.tick();
+  check(!app.scene.items.length, 'require hit');
+  f.noHit = false;
+  f.tick();
+  check((await f.read()).solid > 0, 'reticle');
+  button('nav button:nth-child(2)');
+  f.select();
+  f.tick();
+  const left = await f.read(),
+    right = await f.read(1);
+  check(
+    left.solid > 200 && left.shadow > 50 && left.empty > 14000 && left.solid !== right.solid,
+    'tracked stereo pixels ' + JSON.stringify([left, right]),
+  );
+  check(Math.abs(app.scene.current[0] + 0.48) < 0.001, 'metre translation');
+  f.adjusted = -0.52;
+  f.frame.trackedAnchors = new Set([f.anchor]);
+  f.tick();
+  check(Math.abs(app.scene.current[0] + 0.52) < 0.001, 'anchor update');
+  f.frame.trackedAnchors.clear();
+  f.session.visibilityState = 'hidden';
+  f.session.dispatchEvent(new Event('visibilitychange'));
+  const before = f.views;
+  f.tick();
+  f.session.visibilityState = 'visible';
+  f.lost = true;
+  f.tick();
+  check(f.views === before, 'no views without tracking');
+  f.lost = false;
+  f.emulated = true;
+  f.tick();
+  check((await f.read()).empty === 192 * 128, 'blank emulated pose');
+  f.emulated = false;
+  f.tick();
+  app.scene.edit('select', -1);
+  f.select();
+  check(app.scene.selected === 0, 'target ray picking');
+  button('#move');
+  f.x = 0.53;
+  f.tick();
+  button('#place');
+  f.tick();
+  const moved = await f.read();
+  check(
+    moved.x > left.x + 20 && Math.abs(app.scene.current[0] - 0.53) < 0.001,
+    'shadow follows the hit',
+  );
+  button('#right');
+  button('#colors button:nth-child(2)');
+  check(app.scene.current[3] > 0.25 && app.scene.current[5] === 1, 'AR finish and yaw');
+  button('#delete');
+  button('#undo');
+  check(app.scene.items.length === 8, 'AR recovery');
+  f.tick();
+  const normal = await f.read();
+  f.sensor(300);
+  f.tick();
+  const near = await f.read();
+  check(!near.solid && !near.shadow, 'near depth hides pixels');
+  f.sensor(9000);
+  f.tick();
+  check((await f.read()).solid === normal.solid, 'far');
+  f.sensor(0);
+  f.tick();
+  check((await f.read()).solid === normal.solid, 'invalid');
+  f.sensor([0, 300]);
+  f.tick();
+  const partial = await f.read();
+  f.sensor([0, 300], true);
+  f.tick();
+  check((await f.read()).solid > partial.solid + 100, 'aligned transformed UV');
+  f.session.depthUsage = 'gpu-optimized';
+  for (const format of ['r16uint', 'r32float', 'rg8unorm']) {
+    f.sensor(300);
+    const texture = f.device.createTexture({
+      size: [16, 8],
+      format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    f.depth.texture = texture;
+    f.depth.getViewDescriptor = () => ({});
+    const floats = format === 'r32float';
+    f.device.queue.writeTexture(
+      { texture },
+      floats ? new Float32Array(128).fill(300) : f.depth.data,
+      { bytesPerRow: floats ? 64 : 32 },
+      [16, 8],
+    );
+    f.tick();
+    check(!(await f.read()).solid, 'GPU depth ' + format);
+    texture.destroy();
+  }
+  f.depth = null;
+  f.tick();
+  check((await f.read()).solid === normal.solid, 'no stale depth');
+  f.estimate = {
+    primaryLightDirection: { x: 1, y: 0.6, z: 0.5 },
+    primaryLightIntensity: { x: 7, y: 2, z: 1 },
+    sphericalHarmonicsCoefficients: [3, 0.3, 0.3, ...Array(24).fill(0)],
+  };
+  f.tick();
+  check(app.xr.light.energy[0] > 2.5 && app.xr.light.energy[0] < 3, 'filtered transition');
+  for (let i = 0; i < 25; i++) f.tick();
+  const lit = await f.read();
+  check(
+    lit.tint > normal.tint && app.xr.light.sh[0] > 2 && app.xr.light.sun[0] > 0,
+    'lighting and SH response',
+  );
+  check(f.views === f.descriptors, 'per-view descriptors');
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.putImageData(new ImageData(f.pixels, 192, 128), 0, 0);
+  ctx.globalCompositeOperation = 'destination-over';
+  for (let i = 0; i < 128; i += 12) {
+    ctx.fillStyle = i < 48 ? '#cecac1' : i % 24 ? '#b88f6c' : '#b98f70';
+    ctx.fillRect(0, i, 192, 12);
+  }
+  const composite = canvas.toDataURL();
+  const composited = ctx.getImageData(0, 0, 192, 128).data;
+  check(composited[0] === 206 && composited[3] === 255, 'clear background transmitted');
+  const shadowIndex = f.pixels.findIndex((a, i) => i % 4 === 3 && a > 30 && a < 200);
+  check(shadowIndex > 0 && composited[shadowIndex - 3] < 184, 'shadow attenuates background');
+  button('#reset');
+  f.tick();
+  check(!app.scene.items.length, 'reset');
+  await f.session.end();
+  check(!app.ar && app.scene.items.length === 48 && !app.renderer.sensor, 'restore studio');
+  f.missing = true;
+  for (let i = 0; i < 4; i++) {
+    await start();
+    f.yaw = 0.35;
+    Object.defineProperty(f.session, 'depthUsage', {
+      get() {
+        throw Error('No depth');
+      },
+    });
+    if (i === 0) f.session.domOverlayState = null;
+    f.tick();
+    f.select();
+    f.tick();
+    await f.read();
+    check(Math.abs(app.scene.current[3] - 0.35) < 0.001, 'hit orientation');
+    check(!app.xr.probe && app.scene.items.length === 8, 'optional features unavailable');
+    if (i === 0) {
+      f.select();
+      check(app.pending === -1, 'select-only move without overlay');
+      f.session.dispatchEvent(new Event('squeeze'));
+      check(app.pending === 0, 'controller cycles catalogue');
+    }
+    await start();
+    check(
+      !app.xr.session && !app.xr.source && !app.xr.anchors.size && !app.room.items.length,
+      'session cleanup',
+    );
+  }
+  check(f.cancels === 5 && f.deletes === 6, 'resource counts ' + f.cancels + ' ' + f.deletes);
+  check(!message(), message());
+  return {
+    left,
+    right,
+    moved,
+    near,
+    normal,
+    lit,
+    composite,
+    frames: f.frames,
+    ends: f.ends,
+    deletes: f.deletes,
+  };
+}
