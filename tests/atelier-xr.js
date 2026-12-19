@@ -292,13 +292,40 @@ export async function exerciseXR() {
   button('nav button:nth-child(2)');
   f.select();
   f.tick();
-  const left = await f.read(),
-    right = await f.read(1);
+  const right = await f.read(1),
+    left = await f.read();
   check(
     left.solid > 200 && left.shadow > 50 && left.empty > 14000 && left.solid !== right.solid,
     'tracked stereo pixels ' + JSON.stringify([left, right]),
   );
   check(Math.abs(app.scene.current[0] + 0.48) < 0.001, 'metre translation');
+  // Each hit supplies only its own receiver. Neither patch may cast the
+  // other piece's shadow or replace furniture where the projections overlap.
+  const chair = f.pixels;
+  for (const position of [[1.1, 0.71, 0], [-0.48, 0.71, 0.65]]) {
+    app.scene.edit('add', 5, position);
+    f.tick();
+    await f.read();
+    const mixed = f.pixels;
+    app.scene.edit('select', 0);
+    app.scene.edit('delete');
+    f.tick();
+    const vase = await f.read();
+    check(vase.solid > 0 && vase.shadow > 0, 'elevated vase and shadow');
+    let lost = 0,
+      wrongShadow = 0;
+    for (let i = 3; i < mixed.length; i += 4) {
+      const expected = Math.max(chair[i], f.pixels[i]);
+      if (expected === 255 && mixed[i] !== 255) lost++;
+      if (expected < 255 && Math.abs(mixed[i] - expected) > 1) wrongShadow++;
+    }
+    check(
+      !lost && !wrongShadow,
+      `mixed heights lost ${lost} opaque pixels, changed ${wrongShadow} shadow pixels`,
+    );
+    app.scene.edit('undo');
+    app.scene.edit('undo');
+  }
   f.adjusted = -0.52;
   f.frame.trackedAnchors = new Set([f.anchor]);
   f.tick();

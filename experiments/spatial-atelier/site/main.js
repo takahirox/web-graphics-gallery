@@ -61,6 +61,16 @@ function commit(p) {
   if (app.pending == null) return false;
   return app.pending === -1 ? act('move', 0, p) : act('add', app.pending, p);
 }
+function supportsVase([x, , z], [cx, , cz, yaw, kind]) {
+  // Keep the entire foot on the flat inset or inside the cabinet bevel (catalog.rs).
+  const foot = 0.072;
+  const dx = x - cx,
+    dz = z - cz;
+  if (kind === 2) return Math.hypot(dx, dz) + foot <= 0.438;
+  const c = Math.cos(yaw),
+    s = Math.sin(yaw);
+  return Math.abs(c * dx - s * dz) + foot <= 0.719 && Math.abs(s * dx + c * dz) + foot <= 0.219;
+}
 function tap(u = 0.5, v = 0.5) {
   const { scene: s, orbit } = app;
   const { eye, ray } = camera(orbit, canvas.width, canvas.height);
@@ -71,13 +81,15 @@ function tap(u = 0.5, v = 0.5) {
     return;
   }
   const k = app.pending === -1 ? s.current[4] : app.pending;
-  const support = s.items[index * 8 + 4];
-  const height =
-    k === 5 && (support === 2 || support === 4)
-      ? s.items[index * 8 + 1] + (support === 2 ? 0.373 : 0.716)
-      : 0;
+  const support = k === 5 && index >= 0 ? s.items.subarray(index * 8, index * 8 + 8) : null;
+  const elevated = support && (support[4] === 2 || support[4] === 4);
+  const height = elevated ? support[1] + (support[4] === 2 ? 0.373 : 0.716) : 0;
   const t = (height - eye[1]) / d[1];
   const p = eye.map((x, i) => x + d[i] * t);
+  if (elevated && (d[1] >= 0 || !supportsVase(p, support))) {
+    error('Tap a flat spot on top of the table or cabinet.');
+    return;
+  }
   if (t <= 0 || !Number.isFinite(t) || Math.abs(p[0]) > 3.35 || p[2] < -2.17 || p[2] > 3.35) {
     error('Tap inside the studio floor.');
     return;

@@ -51,8 +51,18 @@ fn surface(p:vec3f,n:vec3f,local:vec3f,m:vec4f,id:f32)->Surface{
   var n=vec3f(0,1,0);
   var m=0.;
   if f.energy.w==1 {
-    // Finite patches on the horizontal planes of actual accepted hits.
-    p=objects[i].p+vec3f(uv.x,0,uv.y)*3.5;
+    // Sweep this object's footprint along its projected shadow. A hit
+    // supplies no surface boundary, so limit the reach at grazing angles.
+    let o=objects[i];
+    let root=tree[u32(o.root)];
+    let sun=yaw(f.sun.xyz,-o.angle);
+    let projected=-sun.xz*root.hi.y/max(sun.y,.001);
+    let reach=projected*min(1.,1.5/max(length(projected),.001));
+    let lo=root.lo.xz+min(reach,vec2f(0))-.5;
+    let hi=root.hi.xz+max(reach,vec2f(0))+.5;
+    let point=mix(lo,hi,uv*.5+.5);
+    p=o.p+yaw(vec3f(point.x,0,point.y),o.angle);
+    return surface(p,n,vec3f(uv,0),vec4f(f32(i),0,0,0),-2);
   } else if i>0u {
     let a=f32(i-1u)*1.5707963;
     n=yaw(vec3f(0,0,1),a);
@@ -79,9 +89,9 @@ fn vmin(v:vec3f)->f32{return min(v.x,min(v.y,v.z));}
 // local BVH. Misses jump directly past the entire subtree. For soft shadows
 // estimate penumbra coverage at the middle of the slab interval.
 struct Trace { coverage:f32, color:vec3f, distance:f32 }
-fn trace(p:vec3f,d:vec3f,cone:f32,source:f32)->Trace {
+fn trace(p:vec3f,d:vec3f,cone:f32,source:f32,range:vec2u)->Trace {
   var result=Trace(0,vec3f(0),20);
-  for(var i=0u;i<u32(f.eye.w);i++){
+  for(var i=range.x;i<range.y;i++){
     if cone<0 && f32(i)==source {continue;}
     let o=objects[i];
     let origin=yaw(p-o.p,-o.angle);
@@ -260,7 +270,13 @@ fn output(color:vec3f,alpha:f32)->vec4f{
   var shadow=0.;
   var contact=0.;
   var lamplight=vec3f(0);
-  for(var i=0u;i<u32(f.eye.w);i++){
+  // Only the piece placed at this hit contributes to its XR receiver.
+  var range=vec2u(0,u32(f.eye.w));
+  if floorPlane && ar {
+    let owner=u32(s.m.x);
+    range=vec2u(owner,owner+1u);
+  }
+  for(var i=range.x;i<range.y;i++){
     let o=objects[i];
     if o.kind==3 && f32(i)!=s.id {
       let to=o.p+vec3f(0,1.36,0)-p;
@@ -294,11 +310,12 @@ fn output(color:vec3f,alpha:f32)->vec4f{
     }
   }
   if f.options.x>0 && dot(n,l)>0 {
-    shadow=trace(p+n*.002,l,.088,s.id).coverage;
+    shadow=trace(p+n*.002,l,.088,s.id,range).coverage;
   }
   if floorPlane && ar {
     let strength=clamp(length(f.energy.rgb)/(length(f.energy.rgb)+length(ambient(n))*3.),.12,.76);
-    let opacity=alpha*(1.-(1.-shadow*strength)*(1.-contact));
+    let fade=1.-smoothstep(.82,1.,max(abs(q.x),abs(q.y)));
+    let opacity=alpha*fade*(1.-(1.-shadow*strength)*(1.-contact));
     if opacity<.005 {discard;}
     return vec4f(0,0,0,opacity);
   }
@@ -308,7 +325,7 @@ fn output(color:vec3f,alpha:f32)->vec4f{
   var env=ambient(r)*(.64+.36*r.y);
   env+=f.energy.rgb*.38*smoothstep(.78,.89,-r.x);
   if rough<.42 && f.options.x>1 {
-    let bounce=trace(p+n*.003,r,0.,s.id);
+    let bounce=trace(p+n*.003,r,0.,s.id,range);
     env=mix(env,bounce.color,bounce.coverage*(1.-rough));
   }
   var ao=(1.-contact)*(1.-shadow*.31);
@@ -322,7 +339,7 @@ fn output(color:vec3f,alpha:f32)->vec4f{
     // transmits passthrough via alpha, never a sampled camera image.
     let transmission=refract(-v,n,1./1.48);
     var through=Trace(0,vec3f(0),20);
-    if f.options.x>0 {through=trace(p,transmission,-1.,s.id);}
+    if f.options.x>0 {through=trace(p,transmission,-1.,s.id,range);}
     var behind=ambient(transmission);
     if !ar && transmission.y<-.001 {
       let floorHit=p-transmission*p.y/transmission.y;
