@@ -4,14 +4,16 @@
   "type": "module",
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test": "npm run test:rust && node --test tests/*.test.js && node tests/transport.js && node tests/history.js && node tests/browser.js && node tests/fluid.js && npm run test:horizon",
+    "test": "npm run test:rust && node --test tests/*.test.js && node tests/transport.js && node tests/history.js && node tests/browser.js && node tests/fluid.js && npm run test:horizon && npm run test:atelier",
     "preview": "node scripts/preview.js",
     "benchmark": "node tests/measure.js",
     "motion": "node tests/motion.js",
-    "test:rust": "bash scripts/fluid-cargo.sh test --locked && bash scripts/horizon-cargo.sh test --locked",
+    "test:rust": "bash scripts/fluid-cargo.sh test --locked && bash scripts/horizon-cargo.sh test --locked && bash scripts/atelier-cargo.sh test --locked",
     "benchmark:fluid": "node tests/fluid.js --benchmark",
     "test:horizon": "node tests/horizon.js",
-    "benchmark:horizon": "node tests/horizon.js --benchmark"
+    "benchmark:horizon": "node tests/horizon.js --benchmark",
+    "test:atelier": "node tests/atelier.js",
+    "benchmark:atelier": "node tests/atelier.js --benchmark"
   },
   "devDependencies": {
     "playwright": "1.66.0"

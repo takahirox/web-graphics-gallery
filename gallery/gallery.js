@@ -23,6 +23,14 @@ const experiments = [
     preview: 'preview.jpg',
     techniques: ['Rust', 'WASM', 'WebGPU'],
   },
+  {
+    path: 'spatial-atelier/',
+    title: 'The Spatial Atelier',
+    description:
+      'Arrange a collection of furniture in a sunlit studio or bring it into your room on supported AR devices.',
+    preview: 'preview.jpg',
+    techniques: ['Rust', 'WebGPU', 'WebXR'],
+  },
 ];
 
 for (const [i, experiment] of experiments.entries()) {

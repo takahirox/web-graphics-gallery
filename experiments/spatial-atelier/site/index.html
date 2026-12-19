@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>The Spatial Atelier</title>
+  <link rel="icon" href="../mark.svg" />
+  <link rel="stylesheet" href="./style.css" />
+  <body>
+    <canvas aria-label="Studio preview. Drag to orbit. Press H for controls." tabindex="0"></canvas>
+    <main id="overlay">
+      <header>
+        <div id="brand">
+          <a href="../">← Gallery</a> · Studio preview
+          <h1>The Spatial Atelier</h1>
+        </div>
+        <div id="mode">
+          <button id="light" title="Change studio lighting">
+            <span aria-hidden="true">☼</span> Daylight
+          </button>
+          <button id="ar" disabled>AR unavailable</button>
+          <button id="help" aria-label="Help" title="Help">?</button>
+        </div>
+      </header>
+      <section id="tools" aria-label="Arrangement">
+        <button id="undo" aria-label="Undo" title="Undo">↶</button>
+        <button id="redo" aria-label="Redo" title="Redo">↷</button>
+        <button id="home" aria-label="Fit studio" title="Fit studio">⌂</button>
+        <button id="reset" aria-label="Clear arrangement" title="Clear arrangement">
+          <svg
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M4 14 15 3l7 7-10 10H8l-5-5zM9 9l7 7m-6 4h12" />
+          </svg>
+        </button>
+      </section>
+      <footer>
+        <div id="error" role="alert" hidden></div>
+        <div id="selection" hidden>
+          <div id="info" aria-live="polite"></div>
+          <div id="editing">
+            <div id="colors"></div>
+            <button id="move">Move</button>
+            <button id="left" title="Rotate left" aria-label="Rotate left">↺</button>
+            <button id="right" title="Rotate right" aria-label="Rotate right">↻</button>
+            <button id="delete" aria-label="Delete" title="Delete">
+              <svg
+                viewBox="0 0 24 24"
+                width="19"
+                height="19"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                aria-hidden="true"
+              >
+                <path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7" />
+              </svg>
+            </button>
+          </div>
+          <button id="place" hidden>Place</button><button id="cancel">Cancel</button>
+        </div>
+        <nav aria-label="Add furniture"></nav>
+      </footer>
+      <aside hidden>
+        <button id="close" aria-label="Close help">×</button>
+        <h2>Studio preview</h2>
+        <p>
+          Drag to orbit, pinch or scroll to zoom. Shift-drag or use two fingers to pan. The house
+          resets your view.
+        </p>
+        <p>
+          Pick a piece below, then tap the floor. A vase can also sit on the table or cabinet.
+          Select a piece to edit it. Move waits for another tap.
+        </p>
+        <p>
+          With the studio focused, use arrows to orbit, + / − to zoom, Tab to reach controls, N to
+          cycle pieces, Enter to place at center and Escape to cancel.
+        </p>
+        <h2>In your room</h2>
+        <p id="support">
+          Immersive AR needs HTTPS, an AR device and experimental WebXR WebGPU support with hit
+          testing and a DOM overlay. Try compatible Android Chrome with WebXR/WebGPU Binding enabled.
+        </p>
+        <p>
+          Choose a piece and aim at a flat surface. Tap when the ring appears. Tap a placed piece to
+          select it, then use the editing tools as in the studio. AR starts empty and ends without
+          saving room locations.
+        </p>
+      </aside>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

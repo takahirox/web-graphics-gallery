@@ -10,6 +10,8 @@ API, assets and controls.
 
 [![The Horizon Circuit, a dusk time trial on a mountain coast](experiments/horizon-circuit/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/horizon-circuit/)
 
+[![The Spatial Atelier, a furnished studio in window light](experiments/spatial-atelier/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/spatial-atelier/)
+
 ## Build and run
 
 Use Bash, Git, Python 3, Node.js 26.12.1 with npm, [rustup](https://rustup.rs/)
@@ -99,6 +101,21 @@ and [complete lap, captures and measurements](docs/horizon-circuit/README.md).
 Run `npm run test:horizon` and `npm run benchmark:horizon` after building.
 Both write to `evidence/horizon/`.
 
+## The Spatial Atelier
+
+[Open the local studio](http://127.0.0.1:8080/web-graphics-gallery/spatial-atelier/).
+Drag to orbit, pinch or scroll to zoom, and choose a thumbnail to place
+furniture. Select a piece to move, rotate, recolor or delete it. Switch the
+sun to dusk to see the lamp light nearby pieces. The preview uses WebGPU.
+**Enter AR** requires an experimental immersive WebXR WebGPU binding, hit
+testing, a DOM overlay for editing and alpha passthrough. Availability varies
+by browser and hardware.
+
+See the [controls, compatibility and renderer](experiments/spatial-atelier/README.md)
+and [captures, XR fixtures and measurements](docs/spatial-atelier/README.md).
+After building, run `npm run test:atelier` or `npm run benchmark:atelier`.
+Both write to `evidence/atelier/`.
+
 ## Add an experiment
 
 1. Give the experiment a unique directory under `experiments/`. Keep source
@@ -145,6 +162,7 @@ URL and run the same browser suite against it, keeping the trailing slash.
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/browser.js
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/fluid.js
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/horizon.js
+GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/atelier.js
 ```
 
 Record the run URL, merged SHA, actual deployed URL, screenshots and results
