@@ -74,7 +74,7 @@ export class Renderer {
       0,
       new Uint8Array(w.memory.buffer, offset, this.end * 32),
     );
-    this.uniform = buffer(592, B.UNIFORM | B.COPY_DST);
+    this.uniform = buffer(608, B.UNIFORM | B.COPY_DST);
     this.health = buffer(8, B.STORAGE | B.COPY_SRC);
     this.empty = device.createTexture({
       size: [1, 1],
@@ -100,6 +100,7 @@ export class Renderer {
           texture: { sampleType: uint ? 'uint' : 'unfilterable-float' },
         },
         { binding: 2, visibility: 6, buffer: { type: 'storage' } },
+        { binding: 3, visibility: 6, buffer: { type: 'storage' } },
       ],
     });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [bind] });
@@ -107,6 +108,7 @@ export class Renderer {
     if (format.endsWith('-srgb')) code = code.replace('pow(mapped,vec3f(1./2.2))', 'mapped');
     const module = d.createShaderModule({ code });
     const inspect = d.createComputePipeline({ layout, compute: { module, entryPoint: 'inspect' } });
+    const project = d.createComputePipeline({ layout, compute: { module, entryPoint: 'project' } });
     const blend = {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
@@ -137,12 +139,12 @@ export class Renderer {
         },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: !patch, depthCompare: 'less' },
       });
-    const result = { bind, inspect, patch: pipeline(true), model: pipeline(false) };
+    const result = { bind, inspect, project, patch: pipeline(true), model: pipeline(false) };
     this.cache.set(key, result);
     return result;
   }
   clear() {
-    for (const key of ['ids', 'z', 'sensor']) {
+    for (const key of ['ids', 'z', 'sensor', 'viewerDepth']) {
       this[key]?.destroy();
       this[key] = null;
     }
@@ -219,7 +221,18 @@ export class Renderer {
       return Promise.resolve({ healthy: false });
     }
     const pipe = this.pipelines(format, depth?.format === 'r16uint');
-    const u = new Float32Array(148);
+    const reproject = depth && depth.view.some((v, i) => v !== camera.view[i]);
+    const bytes = reproject ? depth.width * depth.height * 4 : 4;
+    if (!this.viewerDepth || this.viewerDepth.size < bytes) {
+      this.viewerDepth?.destroy();
+      this.viewerDepth = d.createBuffer({
+        size: bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+    }
+    if (reproject) enc.clearBuffer(this.viewerDepth);
+    const u = new Float32Array(152);
+    u[148] = reproject ? 1 : 0;
     u.set(camera.projection);
     u.set(camera.view, 16);
     u.set(depth?.projection ?? camera.projection, 32);
@@ -242,11 +255,16 @@ export class Renderer {
         { binding: 0, resource: { buffer: this.uniform } },
         { binding: 1, resource: this.depthTexture(depth) },
         { binding: 2, resource: { buffer: this.health } },
+        { binding: 3, resource: { buffer: this.viewerDepth } },
       ],
     });
     const compute = enc.beginComputePass();
-    compute.setPipeline(pipe.inspect);
     compute.setBindGroup(0, group);
+    if (reproject) {
+      compute.setPipeline(pipe.project);
+      compute.dispatchWorkgroups(Math.ceil(depth.width / 8), Math.ceil(depth.height / 8));
+    }
+    compute.setPipeline(pipe.inspect);
     compute.dispatchWorkgroups(1);
     compute.end();
     const timed = profile && this.query;

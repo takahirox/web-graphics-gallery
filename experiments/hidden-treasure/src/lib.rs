@@ -232,6 +232,7 @@ impl Round {
         self.serial
     }
     fn anchor(&mut self, key: u32, a: Pose) -> bool {
+        let ready = self.ready();
         let Some(c) = self.items.iter_mut().find(|c| c.key == key) else {
             return false;
         };
@@ -243,7 +244,16 @@ impl Round {
         {
             return false;
         }
-        c.tracked = Some(actual);
+        // During recovery compare with the first observation of the streak,
+        // so several small steps cannot accumulate into a large jump.
+        if let Some(previous) = c.tracked {
+            if actual.distance(previous) > 0.02 || (actual.a - previous.a).cos() < 0.999 {
+                return false;
+            }
+        }
+        if ready || c.tracked.is_none() {
+            c.tracked = Some(actual);
+        }
         true
     }
     fn collect(&mut self, key: u32, eye: Pose) -> bool {
@@ -454,6 +464,25 @@ mod tests {
         assert!(!triangle(&q));
         assert!(!triangle(&[p[0], p[1], pose(0.7, 0., 0., 0.)]));
         assert!(!triangle(&[p[0], p[1], pose(0., 0., 1.8, 0.)]));
+    }
+    #[test]
+    fn anchor_stability_window() {
+        let mut g = Round::default();
+        g.items.push(Chest::default());
+        for x in [0., 0.009, 0.018] {
+            assert!(g.anchor(0, pose(x, 0., 0., 0.)));
+            g.tick(30.);
+        }
+        assert!(!g.anchor(0, pose(0.027, 0., 0., 0.)));
+        g.pause();
+        assert!(g.anchor(0, pose(0., 0., 0., -0.06)));
+        assert!(!g.anchor(0, pose(0., 0., 0., 0.06)));
+        g.pause();
+        for _ in 0..5 {
+            assert!(g.anchor(0, pose(0.03, 0., 0., 0.)));
+            g.tick(30.);
+        }
+        assert!(g.ready());
     }
     #[test]
     fn offset_and_reset() {

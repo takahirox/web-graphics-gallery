@@ -14,10 +14,59 @@ struct Frame {
   energy: vec4f, // w = ambient estimate
   hit: vec4f, // w = marker radius
   objects: array<Object, 6>,
+  reproject: f32,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
 @group(0) @binding(2) var<storage,read_write> health: array<u32,2>;
+@group(0) @binding(3) var<storage,read_write> viewerDepth: array<atomic<u32>>;
+
+// Solve a*x + b*y = v for the two coordinates on a fixed depth plane.
+fn solve(a:vec2f, b:vec2f, v:vec2f) -> vec2f {
+  return vec2f(b.y*v.x-b.x*v.y,a.x*v.y-a.y*v.x)/(a.x*b.y-a.y*b.x);
+}
+fn viewerPoint(tex:vec2f, d:f32) -> vec3f {
+  let a=f.alignment;
+  let uv=solve(a[0].xy,a[1].xy,tex-a[3].xy);
+  let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+  let p=f.sensorProjection;
+  let xy=solve(p[0].xy,p[1].xy,(ndc+p[2].xy)*d);
+  // Invert the rigid sensor view before applying the current eye transform.
+  let world=transpose(f.sensorView)*vec4f(vec3f(xy,-d)-f.sensorView[3].xyz,0.);
+  return (f.view*vec4f(world.xyz,1.)).xyz;
+}
+// A blocker and a distant fragment on the same viewer ray can project to
+// different sensor columns. Forward-project each measured texel's footprint
+// into a viewer grid, covering even partially intersected cells.
+@compute @workgroup_size(8,8)
+fn project(@builtin(global_invocation_id) tid:vec3u) {
+  let size=textureDimensions(sensor);
+  if any(tid.xy>=size) {return;}
+  let d=f32(textureLoad(sensor,tid.xy,0).r)*f.sun.w;
+  if !(d>0.08 && d<12.) {return;}
+  var lo=vec2f(size);
+  var hi=vec2f(-1);
+  var nearest=20.;
+  for(var i=0u;i<4u;i++){
+    let tex=vec2f(tid.xy+vec2u(i%2u,i/2u))/vec2f(size);
+    let v=viewerPoint(tex,d);
+    let clip=f.projection*vec4f(v,1.);
+    if !(clip.w>0.) {return;}
+    let cell=(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5)*vec2f(size);
+    lo=min(lo,cell);
+    hi=max(hi,cell);
+    nearest=min(nearest,-v.z);
+  }
+  if any(hi<vec2f(0)) || any(lo>=vec2f(size)) {return;}
+  let end=min(vec2u(hi),size-1u);
+  let start=vec2u(max(lo,vec2f(0)));
+  // Invert positive float bits so zero denotes no coverage and nearest wins.
+  for(var y=start.y;y<=end.y;y++){
+    for(var x=start.x;x<=end.x;x++){
+      atomicMax(&viewerDepth[y*size.x+x],~bitcast<u32>(nearest));
+    }
+  }
+}
 
 fn depthAt(uv: vec2f) -> f32 {
   let mapped = f.alignment * vec4f(uv,0,1);
@@ -38,13 +87,28 @@ fn depthAt(uv: vec2f) -> f32 {
   }
   return nearest;
 }
-fn measurement(p:vec3f) -> vec2f {
+fn agrees(real:f32, expected:f32, surface:bool, tolerance:f32) -> bool {
+  let gap=real-expected;
+  if surface {return real>0. && gap>=-tolerance && gap<=0.065;}
+  return real>0. && gap>0.008+0.004*expected;
+}
+fn visible(p:vec3f, surface:bool, tolerance:f32) -> bool {
   let v = f.sensorView * vec4f(p,1);
   let clip = f.sensorProjection*v;
-  if !(clip.w>0.) {return vec2f(0);}
+  if !(clip.w>0.) {return false;}
   let uv = clip.xy/clip.w * vec2f(0.5,-0.5) + 0.5;
-  if !all(uv>=vec2f(0)) || !all(uv<=vec2f(1)) {return vec2f(0);}
-  return vec2f(depthAt(uv),-v.z);
+  if !all(uv>=vec2f(0)) || !all(uv<=vec2f(1)) {return false;}
+  if !agrees(depthAt(uv),-v.z,surface,tolerance) {return false;}
+  if f.reproject==0. {return true;}
+  let view=f.view*vec4f(p,1);
+  let screen=f.projection*view;
+  let at=screen.xy/screen.w*vec2f(0.5,-0.5)+0.5;
+  if !(screen.w>0.) || !all(at>=vec2f(0)) || !all(at<vec2f(1)) {return false;}
+  let size=textureDimensions(sensor);
+  let q=vec2u(at*vec2f(size));
+  let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
+  if bits==0u {return false;}
+  return agrees(bitcast<f32>(~bits),-view.z,surface,tolerance);
 }
 @compute @workgroup_size(1)
 fn inspect(){
@@ -63,8 +127,7 @@ fn inspect(){
   if supported && f.sun.w>0. {
     for(var j=0; j<9; j++){
       let p = f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
-      let d=measurement(p);
-      if !(d.x>0. && abs(d.x-d.y)<0.065) {supported=false;}
+      if !visible(p,true,0.065) {supported=false;}
     }
   }
   health[1]=u32(supported);
@@ -208,14 +271,7 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
 @fragment fn shade(s:Surface)->Pixel{
   if health[0]==0u {discard;}
   let m=s.material;
-  if f.sun.w>0. {
-    let d=measurement(s.world);
-    let gap=d.x-d.y;
-    if !(d.x>0.) {discard;}
-    if m>=10u {
-      if gap < -0.023 || gap>0.065 {discard;}
-    }else if !(gap>0.008+0.004*d.y){discard;}
-  }
+  if f.sun.w>0. && !visible(s.world,m>=10u,0.023) {discard;}
   let o=f.objects[s.index];
   if m==11u{
     let r=length(s.local.xz)/f.hit.w;
