@@ -70,9 +70,11 @@ the depth camera's own projection. Without a surface hit, probe the viewer's
 forward direction. Test the chest footprint at the 2.5 m placement limit,
 where it occupies the least screen space. This checks coverage without
 requiring a real surface at that distance.
-If no frame qualifies in three seconds of tracked frame time, the session
-proceeds without sampling depth. The decision holds until session end,
-including replay. Once depth is established, local gaps block affected
+The startup check samples up to three seconds of tracked frame time and
+allows up to 250 ms more for pending GPU results. If no frame qualifies
+by then, play continues without depth and late results are ignored.
+The decision holds until session end, including replay.
+Once depth is established, local gaps block affected
 pixels and interactions. Loss of overall depth coverage pauses play,
 regardless of duration. Quality changes cannot disable depth.
 

@@ -10,6 +10,8 @@ const safe = (fn) => {
 };
 const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
 const retryDelays = [100, 200, 400];
+const probeWindowMs = 3000;
+const probeGraceMs = 250;
 const maxPlacementDistance = 2.5;
 export const placementRadius = 0.139;
 const xyz = (p) => [p.x, p.y, p.z];
@@ -315,6 +317,7 @@ export class Immersion {
         this.settling = { epoch: g.epoch, pose: current };
       else good = withinMotion(this.settling.pose, current, 0.05, Math.cos(Math.PI / 30));
     }
+    const draining = this.depthMode === 'probing' && this.probeMs >= probeWindowMs;
     const views = viewer.views.map((v) => {
       const sub = binding.getViewSubImage(this.layer, v),
         descriptor = sub.getViewDescriptor();
@@ -324,7 +327,7 @@ export class Immersion {
         projection: v.projectionMatrix,
       };
       const noDepth = this.depthMode === 'off';
-      const depth = noDepth
+      const depth = noDepth || draining
         ? null
         : safe(() => {
             if (s.depthActive === false) return null;
@@ -367,14 +370,18 @@ export class Immersion {
         this.probeEpoch = epoch;
         this.pendingProbes = 0;
       }
-      // A missing frame resolves immediately and can overtake a usable GPU
-      // readback. Close the window at the deadline, then drain only those
-      // probes already submitted for this epoch before declaring failure.
-      if (this.probeMs >= 3000 && this.pendingProbes) {
-        for (const v of views) g.renderer.draw({ ...v, depth: null });
+      this.probeMs += dt;
+      // Missing frames can overtake a usable readback. Give in-flight probes
+      // one GPU stall interval to finish, then retire them by leaving probing.
+      if (draining) {
+        for (const v of views) g.renderer.draw(v);
+        if (!this.pendingProbes || this.probeMs >= probeWindowMs + probeGraceMs) {
+          this.pendingProbes = 0;
+          this.depthMode = 'off';
+          g.update();
+        }
         return;
       }
-      this.probeMs += dt;
       this.pendingProbes++;
       g.renderer.resetHealth();
       // The hit source follows viewer-space -Z, which need not project to
@@ -389,13 +396,22 @@ export class Immersion {
       const reads = views.map((v) =>
         g.renderer.draw({ ...v, blank: true, aim, hit: footprint, light: this.light, rays: 2 }),
       );
-      return Promise.all(reads).then((results) => {
-        if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
-        this.pendingProbes--;
-        if (results.every((r) => r.healthy)) this.depthMode = 'enabled';
-        else if (this.probeMs >= 3000 && !this.pendingProbes) this.depthMode = 'off';
-        g.update();
-      });
+      const currentProbe = () =>
+        s === this.session && epoch === g.epoch && this.depthMode === 'probing';
+      return Promise.all(reads).then(
+        (results) => {
+          if (!currentProbe()) return;
+          this.pendingProbes--;
+          if (results.every((r) => r.healthy)) {
+            this.pendingProbes = 0;
+            this.depthMode = 'enabled';
+          } else if (this.probeMs >= probeWindowMs && !this.pendingProbes) this.depthMode = 'off';
+          g.update();
+        },
+        (error) => {
+          if (currentProbe()) throw error;
+        },
+      );
     }
     this.budget.sample(dt);
     smooth(this.light, this.probe, frame, space, dt);
