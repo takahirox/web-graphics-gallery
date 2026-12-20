@@ -29,6 +29,14 @@ function pose(p, level = false) {
   const m = p?.transform?.matrix;
   return !p?.emulatedPosition && rigid(m) && (!level || m[5] > 0.995) ? p.transform : null;
 }
+function settled(first, current) {
+  if (distance(first.eye, current.eye) > 0.05) return false;
+  // trace(R0ᵀ R) = 1 + 2 cos(angle), including rotation about the view axis.
+  let trace = 0;
+  for (let column = 0; column < 12; column += 4)
+    for (let i = column; i < column + 3; i++) trace += first.matrix[i] * current.matrix[i];
+  return trace >= 1 + 2 * Math.cos(Math.PI / 30);
+}
 function smooth(light, probe, frame, space, dt) {
   let goal = neutral();
   const sample = probe && safe(() => frame.getLightEstimate(probe));
@@ -252,6 +260,14 @@ export class Immersion {
         good = false;
     }
     this.previous = eye ? { eye, matrix: devicePose.matrix } : null;
+    // Compare the whole recovery window to one pose. A new interruption
+    // retires both that pose and all outstanding observations via the epoch.
+    if (g.ready) this.settling = null;
+    else if (good) {
+      if (this.settling?.epoch !== g.epoch)
+        this.settling = { epoch: g.epoch, pose: this.previous };
+      else good = settled(this.settling.pose, this.previous);
+    }
     if (good && !g.manual)
       for (const [key, anchor] of this.anchors) {
         if (!g.active(key)) continue;
@@ -312,6 +328,7 @@ export class Immersion {
       const epoch = g.epoch;
       this.probeMs += dt;
       const elapsed = this.probeMs;
+      g.renderer.resetHealth();
       const reads = views.map((v) =>
         g.renderer.draw({ ...v, blank: true, light: this.light, rays: 2 }),
       );

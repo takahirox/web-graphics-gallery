@@ -127,7 +127,12 @@ world-to-local mapping M. [The session driver](site/xr.js) owns XR objects.
   These jump bounds exceed ordinary walking motion per frame. Invalidate
   pending input and GPU results, clear the pose streak and suppress objects.
   Require five good observations spanning at least 120 ms of frame time
-  before continuing. A missing hit alone disarms placement. Manual mode
+  before continuing. Throughout that window the viewer must stay within
+  5 cm and 6° of the first pose. This allows small hand movements while
+  holding still, but rejects shifts of a quarter chest width or turns that
+  move the aim by about half a chest width at 1 m. Restart the window on
+  excess motion. Once playing, allow normal motion again.
+  A missing hit alone disarms placement. Manual mode
   allows only the public reticle while alignment is unresolved.
 
 ## Rendering and selection
@@ -165,9 +170,15 @@ Shadows and reticles require surface agreement within −23 to +65 mm.
 A concurrent integer attachment stores the ID of the nearest surviving
 collectible fragment. Read a 5×5 aperture at the viewport center. All
 pixels and views must agree over two checks and again after the tap.
-While a tap is pending, wait for all overlapping GPU reads to agree before
-counting that time or collecting. An intervening blocker cancels the tap.
+When the first post-tap read and its predecessors have returned, close
+the validation window at the latest submitted frame. Wait for every read
+in that window to agree before counting that time or collecting. A blocker
+in the window cancels the tap. Later submissions cannot prolong the wait.
 Unhealthy depth or more than 250 ms of outstanding frame time pauses play.
+The GPU retains a failed depth check across submissions so even a valid
+frame stays blank while the failure is in flight. Once the game pauses,
+it resets that check and tests fresh frames behind a blank layer until
+the stability window passes.
 
 [Rust meshes](src/mesh.rs) use rounded panels, vaulted lid bands, rivets,
 engraving in the shader, faceted stones and coins. GGX specular shading,
