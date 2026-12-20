@@ -75,7 +75,7 @@ export class Renderer {
       new Uint8Array(w.memory.buffer, offset, this.end * 32),
     );
     this.uniform = buffer(608, B.UNIFORM | B.COPY_DST);
-    this.health = buffer(8, B.STORAGE | B.COPY_SRC);
+    this.health = buffer(8, B.STORAGE | B.COPY_SRC | B.COPY_DST);
     this.empty = device.createTexture({
       size: [1, 1],
       format: 'r32float',
@@ -148,6 +148,9 @@ export class Renderer {
       this[key]?.destroy();
       this[key] = null;
     }
+  }
+  resetHealth() {
+    this.device.queue.writeBuffer(this.health, 0, new Uint32Array([1]));
   }
   depthTexture(depth) {
     if (!depth) return this.empty.createView();

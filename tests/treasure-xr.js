@@ -213,7 +213,7 @@ export function installXR() {
         z + distance * Math.cos(el),
       ]);
       const projectionMatrix = [1.625, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.035, 0];
-      f.view = { transform: transform(eye, f.origin[3], el), projectionMatrix };
+      f.view = { transform: transform(eye, f.origin[3] + (f.turn ?? 0), el), projectionMatrix };
       const width = 128,
         height = 104;
       const integer = f.session.depthDataFormat !== 'float32';
@@ -325,6 +325,39 @@ export async function exerciseXR(page) {
       check(!left && !right, 'leaked pixels ' + left + '/' + right);
     };
     const step = f.step;
+    // Hold delivery of the real GPU results without delaying XR submissions.
+    function holdReads() {
+      const draw = g.renderer.draw;
+      const reads = [];
+      g.renderer.draw = (args) => {
+        const result = draw.call(g.renderer, args);
+        return new Promise((resolve) => reads.push(() => resolve(result)));
+      };
+      return {
+        reads,
+        restore() {
+          g.renderer.draw = draw;
+        },
+      };
+    }
+    async function delayedTap(label, expected, beforeFrame = () => {}) {
+      const { reads, restore } = holdReads();
+      let previous = step();
+      await click();
+      // Keep one read outstanding for longer than the 250 ms stall limit.
+      for (let i = 0; i < 12; i++) {
+        beforeFrame(i);
+        const next = step();
+        reads[i]();
+        await previous;
+        check(g.ready, label + ' stalled');
+        previous = next;
+      }
+      check(!g.pending && expected(), label + ' failed during continuous reads');
+      restore();
+      reads.at(-1)();
+      await previous;
+    }
     f.deny = true;
     await click('ar');
     await new Promise(requestAnimationFrame);
@@ -360,24 +393,29 @@ export async function exerciseXR(page) {
       [1.8, 0, 0],
       [0.65, 0, 1],
     ];
-    async function confirm(p) {
+    async function confirm(p, delayed = false) {
       f.focus = p;
       await step(9);
+      if (delayed) {
+        if (g.surveying) await delayedTap('mark A', () => w.status(3) === 1);
+        else await delayedTap('place', () => g.count === 1);
+        return;
+      }
       await click();
       await step();
     }
-    async function survey(ps = points) {
+    async function survey(ps = points, delayed = false) {
       f.depth = 'floor';
-      for (const p of ps) await confirm(p);
+      for (const [i, p] of ps.entries()) await confirm(p, delayed && i === 0);
     }
     f.wall = true;
     await step(9);
     check(!g.target, 'vertical hit');
     await overlay('survey');
     f.wall = false;
-    await survey();
+    await survey(points, true);
     check(g.phase === 'hide', 'survey');
-    await confirm(points[0]);
+    await confirm(points[0], true);
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
     await overlay('hide');
@@ -408,16 +446,11 @@ export async function exerciseXR(page) {
     async function overlap(depth, reverse) {
       const time = w.status(6);
       await click();
-      const draw = g.renderer.draw;
-      const reads = [];
-      g.renderer.draw = (args) => {
-        const result = draw.call(g.renderer, args);
-        return new Promise((resolve) => reads.push(() => resolve(result)));
-      };
+      const { reads, restore } = holdReads();
       const first = step();
       f.depth = depth;
       const second = step();
-      g.renderer.draw = draw;
+      restore();
       if (depth !== 'far') await dark();
       const frames = [first, second];
       for (const [i, index] of (reverse ? [1, 0] : [0, 1]).entries()) {
@@ -437,6 +470,35 @@ export async function exerciseXR(page) {
     for (const depth of ['invalid', 'near']) {
       await overlap(depth, false);
       await overlap(depth, true);
+    }
+    await delayedTap(
+      'intervening blocker',
+      () => g.phase === 'seek' && !w.status(5) && g.id === 1,
+      (i) => {
+        f.depth = i === 1 ? 'near' : 'far';
+      },
+    );
+    for (const reverse of [false, true]) {
+      const time = w.status(6);
+      const { reads, restore } = holdReads();
+      f.depth = 'invalid';
+      const invalid = step();
+      await dark();
+      f.depth = 'far';
+      const valid = step();
+      await dark();
+      restore();
+      for (const i of reverse ? [1, 0] : [0, 1]) {
+        reads[i]();
+        await [invalid, valid][i];
+      }
+      for (let i = 0; i < 4; i++) {
+        await step();
+        await dark();
+        check(!g.ready && !g.id && w.status(6) === time, 'early depth recovery');
+      }
+      await step(3);
+      check(g.ready && g.id === 1 && (await f.read()).sum > 0, 'settled depth');
     }
     f.depth = 'near';
     await click();
@@ -514,6 +576,45 @@ export async function exerciseXR(page) {
       check(g.ready && g.id === 2 && w.status(6) > time, 'resume ' + key);
     }
     for (const key of ['nullPose', 'emulated', 'lostAnchor']) await interrupt(key, true);
+    async function viewerJitter() {
+      const time = w.status(6),
+        found = w.status(5),
+        id = g.id;
+      f.nullPose = true;
+      await step();
+      f.nullPose = false;
+      async function paused(reason) {
+        await step();
+        await dark();
+        g.action();
+        check(
+          !g.ready &&
+            !g.id &&
+            !g.pending &&
+            !g.objects().length &&
+            w.status(6) === time &&
+            w.status(5) === found,
+          reason,
+        );
+      }
+      for (let i = 0; i < 12; i++) {
+        f.distance = i % 2 ? 0.97 : 0.73;
+        await paused('oscillating viewer');
+      }
+      f.distance = 0.85;
+      // Three degrees per step is small, but the full window never settles.
+      for (let i = 1; i <= 8; i++) {
+        f.turn = (i * Math.PI) / 60;
+        await paused('turning viewer');
+      }
+      f.turn = 0;
+      await step(4);
+      await dark();
+      check(!g.ready && w.status(6) === time, 'premature viewer recovery');
+      await step(4);
+      check(g.ready && g.id === id && w.status(6) > time, 'settled viewer');
+    }
+    await viewerJitter();
     for (const value of ['missing', 'invalid']) await interrupt('depth', value, 'far');
     f.depth = 'missing';
     const frozen = w.status(6);
@@ -634,7 +735,7 @@ export async function exerciseXR(page) {
     await dark();
     f.depth = 'far';
     await step(3);
-    await click();
+    await delayedTap('collect with depth', () => g.phase === 'open' && w.status(5) === 2);
     await step(67);
     check(g.phase === 'done', 'round over');
     await click();
@@ -673,8 +774,8 @@ export async function exerciseXR(page) {
         'no-depth explanation ' + reason,
       );
       const reads = f.depthReads;
-      await survey();
-      await confirm(points[0]);
+      await survey(points, f.unsupported);
+      await confirm(points[0], f.unsupported);
       await click();
       await step(2);
       await dark();
@@ -689,6 +790,7 @@ export async function exerciseXR(page) {
       f.focus = points[0];
       await step(9);
       check(g.id === 1 && (await f.read()).sum > 0, 'virtual visibility without depth');
+      if (f.unsupported) await viewerJitter();
       const paused = w.status(6);
       f.nullPose = true;
       await step(2);
@@ -711,7 +813,9 @@ export async function exerciseXR(page) {
       f.focus = points[0];
       await step(9);
       check(g.id === 1 && original === g.xr.session, 'relocalized no-depth session');
-      await click();
+      if (f.unsupported)
+        await delayedTap('collect without depth', () => g.phase === 'open' && w.status(5) === 1);
+      else await click();
       await step(67);
       check(g.phase === 'done', 'no-depth completion');
       await click();

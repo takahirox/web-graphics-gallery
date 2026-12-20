@@ -122,7 +122,9 @@ fn inspect(){
     let uv=(vec2f(f32(i%5u),f32(i/5u))+0.5)/5.;
     if depthAt(uv)>0. {n++;}
   }
-  health[0]=u32(n>=6u);
+  // Keep failures across submissions, even when the CPU hasn't mapped the
+  // first failed read yet. Only a new probe or recovery can clear the latch.
+  health[0] &= u32(n>=6u);
   var supported = f.hit.w>0.;
   if supported && f.sun.w>0. {
     for(var j=0; j<9; j++){

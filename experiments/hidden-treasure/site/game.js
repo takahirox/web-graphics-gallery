@@ -151,6 +151,7 @@ export class Game {
     // Keep only coordinates across frames, never an XRHitTestResult.
     const frame = {
       dt,
+      eye,
       intent,
       testing,
       hit: hit && { p: hit.p, yaw: hit.yaw, anchorYaw: hit.anchorYaw },
@@ -167,21 +168,24 @@ export class Game {
       if (this.epoch !== epoch) return;
       if (results.some((r) => !r.healthy)) {
         this.interrupt();
+        this.renderer.resetHealth();
         return;
       }
       frame.id = results.every((r) => r.id === results[0].id) ? results[0].id : 0;
       frame.supported = results.every((r) => r.supported);
-      // Process ordinary observations in submission order. A tap must also
-      // survive every newer submission, regardless of mapAsync completion order.
+      // Once the tap reaches the head with a result, freeze the set of
+      // overlapping submissions. Later frames must not extend its wait.
       while (this.epoch === epoch && frames[0]?.id !== undefined) {
-        if (frames[0].intent && frames.some((f) => f.id === undefined)) return;
-        const batch = frames.splice(0, frames[0].intent ? frames.length : 1);
-        this.accept(batch);
+        const head = frames[0];
+        head.batchSize ??= head.intent ? frames.length : 1;
+        if (head.intent && frames.slice(0, head.batchSize).some((f) => f.id === undefined)) return;
+        this.accept(frames.splice(0, head.batchSize));
       }
     });
   }
   accept(batch) {
-    const { w, phase, eye } = this;
+    const { w, phase } = this;
+    const { eye } = batch.at(-1);
     const { intent, hit, testing, provisional } = batch[0];
     const release = () => provisional?.then((a) => a?.delete());
     const id = batch.every((f) => f.id === batch[0].id) ? batch[0].id : 0;
