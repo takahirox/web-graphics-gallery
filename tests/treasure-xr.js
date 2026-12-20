@@ -239,6 +239,8 @@ export function installXR() {
             d = 0.42;
           if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
           if (f.depth === 'stripes' && k % 60 === 0) d = 0;
+          if (f.centerDepth != null && k >= 46 && k < 82 && j >= 38 && j < 66)
+            d = f.centerDepth;
           if (f.patch != null && k >= f.patch && k < f.patch + 8 && j >= 48 && j < 56) d = 0;
           data[j * width + k] = integer ? Math.round(d * 1000) : d;
         }
@@ -531,6 +533,22 @@ export async function exerciseXR(page) {
     const full = await f.read();
     check(full.left > 300 && full.right > 300 && g.id === 1, 'visible geometry');
     await overlay('seek');
+    // Alternate a local 36×28 sensor patch at 30 ms intervals. The rest of
+    // the view remains healthy, so a global pause cannot mask a false reveal.
+    for (const blocker of [0, 0.42]) {
+      for (let i = 0; i < 10; i++) {
+        f.centerDepth = i % 2 ? 3.2 : blocker;
+        await step();
+        await dark();
+        check(g.ready && !g.id && !w.status(5), 'unstable local depth ' + blocker);
+      }
+      f.centerDepth = undefined;
+      await step();
+      const restored = await f.read();
+      check(restored.left === full.left && restored.right === full.right, 'second clear sample');
+      await step();
+      check(g.id === 1, 'selection after sustained clear depth');
+    }
     // Submit another XR callback before either real GPU readback is delivered.
     // Release in both orders, including the stale, visible pick arriving first.
     async function overlap(depth, reverse) {
@@ -584,6 +602,8 @@ export async function exerciseXR(page) {
       );
       f.depth = 'far';
       await step(2);
+      check(!g.id && (await f.read()).sum > 0, 'first visible sample after ' + depth);
+      await step();
       check(g.id === 1, 'fresh selection after ' + depth);
     }
     await delayedTap(
@@ -624,6 +644,12 @@ export async function exerciseXR(page) {
     await step(2);
     const partial = await f.read();
     check(!partial.left && partial.right > 200 && !g.id, 'partial edge ' + JSON.stringify(partial));
+    for (const depth of ['far', 'partial', 'far', 'partial']) {
+      f.depth = depth;
+      await step();
+      const edge = await f.read();
+      check(!edge.left && edge.right === partial.right && !g.id, 'unstable silhouette ' + depth);
+    }
     f.offset = 0.16;
     await step(2);
     const reprojection = await f.read();
@@ -993,6 +1019,12 @@ export async function exerciseXR(page) {
     await step(2);
     await dark();
     check(!g.id && w.status(5) === 1 && g.phase === 'seek', 'GPU displaced blocker');
+    // A single clear frame must respect the preceding viewer-space veto,
+    // even though the sensor ray through the chest saw background.
+    f.depth = 'far';
+    await step();
+    await dark();
+    f.depth = 'partial';
     f.patch = 12;
     await step(2);
     await dark();

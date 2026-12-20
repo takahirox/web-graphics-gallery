@@ -2,12 +2,15 @@ struct Object {
   pose: vec4f,
   state: vec4f, // key, opening seconds (-1 closed), tint, reserved
 }
-struct Frame {
+struct Mapping {
   projection: mat4x4f,
   view: mat4x4f,
   sensorProjection: mat4x4f,
   sensorView: mat4x4f,
   alignment: mat4x4f,
+}
+struct Frame {
+  mapping: Mapping,
   viewport: vec4f,
   eye: vec4f, // w = rays
   sun: vec4f, // w = raw depth scale, zero for preview or negotiated no-depth AR
@@ -16,12 +19,19 @@ struct Frame {
   objects: array<Object, 6>,
   reproject: f32,
   probing: f32,
+  hasHistory: f32,
   aim: vec4f, // world-space hit point or viewer forward direction
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
 @group(0) @binding(2) var<storage,read_write> health: array<u32,2>;
 @group(0) @binding(3) var<storage,read_write> viewerDepth: array<atomic<u32>>;
+struct History {
+  mapping: Mapping,
+  reproject: f32,
+  limits: array<vec2f>, // nearest valid sensor and viewer depths, in their own grids
+}
+@group(0) @binding(4) var<storage,read_write> history: History;
 const unknown = 0xffffffffu;
 const minDepth = 0.08;
 const maxDepth = 12.;
@@ -36,12 +46,12 @@ fn unproject(p:mat4x4f, uv:vec2f, d:f32) -> vec3f {
   return vec3f(xy,-d);
 }
 fn viewerPoint(tex:vec2f, d:f32) -> vec3f {
-  let a=f.alignment;
+  let a=f.mapping.alignment;
   let uv=solve(a[0].xy,a[1].xy,tex-a[3].xy);
-  let point=unproject(f.sensorProjection,uv,d);
+  let point=unproject(f.mapping.sensorProjection,uv,d);
   // Invert the rigid sensor view before applying the current eye transform.
-  let world=transpose(f.sensorView)*vec4f(point-f.sensorView[3].xyz,0.);
-  return (f.view*vec4f(world.xyz,1.)).xyz;
+  let world=transpose(f.mapping.sensorView)*vec4f(point-f.mapping.sensorView[3].xyz,0.);
+  return (f.mapping.view*vec4f(world.xyz,1.)).xyz;
 }
 // A blocker and a distant fragment on the same viewer ray can project to
 // different sensor columns. Forward-project each measured texel's footprint
@@ -62,7 +72,7 @@ fn project(@builtin(global_invocation_id) tid:vec3u) {
     let tex=vec2f(tid.xy+vec2u(i%2u,(i/2u)%2u))/vec2f(size);
     let plane=select(minDepth,maxDepth,i>=4u);
     let v=viewerPoint(tex,select(plane,d,valid));
-    let clip=f.projection*vec4f(v,1.);
+    let clip=f.mapping.projection*vec4f(v,1.);
     if !(clip.w>0.) {
       // An unknown frustum reaching the eye plane has no finite projected
       // bounds. Veto this view without a full-screen splat.
@@ -86,12 +96,8 @@ fn project(@builtin(global_invocation_id) tid:vec3u) {
   }
 }
 
-fn depthAt(uv: vec2f) -> f32 {
-  let mapped = f.alignment * vec4f(uv,0,1);
-  let tex = mapped.xy / mapped.w;
-  if !all(tex >= vec2f(0)) || !all(tex < vec2f(1)) { return 0; }
+fn nearestDepth(p:vec2i) -> f32 {
   let size = vec2i(textureDimensions(sensor));
-  let p = vec2i(tex * vec2f(size));
   var nearest = 20.;
   // Erode holes and background edges. Never average foreground with background.
   for(var y = -1; y<=1; y++){
@@ -105,34 +111,63 @@ fn depthAt(uv: vec2f) -> f32 {
   }
   return nearest;
 }
-fn viewerDepthAt(uv:vec2f) -> f32 {
-  let size=textureDimensions(sensor);
-  let q=vec2u(uv*vec2f(size));
-  let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
+fn sensorDepth(uv:vec2f, alignment:mat4x4f, previous:bool) -> f32 {
+  let mapped = alignment * vec4f(uv,0,1);
+  let tex = mapped.xy / mapped.w;
+  if !all(tex >= vec2f(0)) || !all(tex < vec2f(1)) { return 0; }
+  let size = textureDimensions(sensor);
+  let p = vec2u(tex * vec2f(size));
+  if previous {return history.limits[p.y*size.x+p.x].x;}
+  return nearestDepth(vec2i(p));
+}
+fn viewerLimit(index:u32) -> f32 {
+  let bits=atomicLoad(&viewerDepth[index]);
   if bits==0u || bits==unknown {return 0.;}
   return bitcast<f32>(~bits);
+}
+fn viewerDepthAt(uv:vec2f, previous:bool) -> f32 {
+  let size=textureDimensions(sensor);
+  let q=vec2u(uv*vec2f(size));
+  let index=q.y*size.x+q.x;
+  if previous {return history.limits[index].y;}
+  return viewerLimit(index);
+}
+// Snapshot conservative limits after drawing. Never retain an XR texture or
+// feed temporally filtered results back into the next frame.
+@compute @workgroup_size(8,8)
+fn remember(@builtin(global_invocation_id) tid:vec3u) {
+  let size=textureDimensions(sensor);
+  if any(tid.xy>=size) {return;}
+  let index=tid.y*size.x+tid.x;
+  if index==0u {
+    history.mapping=f.mapping;
+    history.reproject=f.reproject;
+  }
+  var viewer=0.;
+  if f.reproject!=0. {viewer=viewerLimit(index);}
+  history.limits[index]=vec2f(nearestDepth(vec2i(tid.xy)),viewer);
 }
 fn covered(uv:vec2f) -> bool {
   if !all(uv>=vec2f(0)) || !all(uv<vec2f(1)) {return false;}
   // Even co-located cameras can have different projections. A displaced
   // sensor also needs the measured distance to account for parallax.
-  var point=unproject(f.projection,uv,1.);
+  var point=unproject(f.mapping.projection,uv,1.);
   if f.reproject!=0. {
-    let d=viewerDepthAt(uv);
+    let d=viewerDepthAt(uv,false);
     if !(d>0.) {return false;}
-    let world=transpose(f.view)*vec4f(point*d-f.view[3].xyz,0.);
-    point=(f.sensorView*vec4f(world.xyz,1.)).xyz;
+    let world=transpose(f.mapping.view)*vec4f(point*d-f.mapping.view[3].xyz,0.);
+    point=(f.mapping.sensorView*vec4f(world.xyz,1.)).xyz;
   }
-  let clip=f.sensorProjection*vec4f(point,1.);
+  let clip=f.mapping.sensorProjection*vec4f(point,1.);
   if !(clip.w>0.) {return false;}
   let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
-  return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && depthAt(sensorUV)>0.;
+  return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && sensorDepth(sensorUV,f.mapping.alignment,false)>0.;
 }
 fn footprintPoint(j:i32) -> vec3f {
   return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
 }
 fn projectedCoverage(p:vec4f) -> bool {
-  let clip=f.projection*(f.view*p);
+  let clip=f.mapping.projection*(f.mapping.view*p);
   return clip.w>0. && covered(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5);
 }
 // Check the aim, placement footprint and 5×5 picking aperture. Startup
@@ -156,19 +191,19 @@ fn agrees(real:f32, expected:f32, surface:bool) -> bool {
   if surface {return real>0. && gap>=-0.023 && gap<=0.065;}
   return real>0. && gap>0.008+0.004*expected;
 }
-fn visible(p:vec3f, surface:bool) -> bool {
-  let v = f.sensorView * vec4f(p,1);
-  let clip = f.sensorProjection*v;
+fn visible(p:vec3f, surface:bool, mapping:Mapping, reproject:f32, previous:bool) -> bool {
+  let v = mapping.sensorView * vec4f(p,1);
+  let clip = mapping.sensorProjection*v;
   if !(clip.w>0.) {return false;}
   let uv = clip.xy/clip.w * vec2f(0.5,-0.5) + 0.5;
   if !all(uv>=vec2f(0)) || !all(uv<=vec2f(1)) {return false;}
-  if !agrees(depthAt(uv),-v.z,surface) {return false;}
-  if f.reproject==0. {return true;}
-  let view=f.view*vec4f(p,1);
-  let screen=f.projection*view;
+  if !agrees(sensorDepth(uv,mapping.alignment,previous),-v.z,surface) {return false;}
+  if reproject==0. {return true;}
+  let view=mapping.view*vec4f(p,1);
+  let screen=mapping.projection*view;
   let at=screen.xy/screen.w*vec2f(0.5,-0.5)+0.5;
   if !(screen.w>0.) || !all(at>=vec2f(0)) || !all(at<vec2f(1)) {return false;}
-  return agrees(viewerDepthAt(at),-view.z,surface);
+  return agrees(viewerDepthAt(at,previous),-view.z,surface);
 }
 @compute @workgroup_size(1)
 fn inspect(){
@@ -200,7 +235,7 @@ fn inspect(){
   var supported = f.hit.w>0. && f.probing==0.;
   if supported {
     for(var j=0; j<9; j++){
-      if !visible(footprintPoint(j),true) {supported=false;}
+      if !visible(footprintPoint(j),true,f.mapping,f.reproject,false) {supported=false;}
     }
   }
   health[1]=u32(supported);
@@ -224,7 +259,7 @@ struct Surface{
 fn vertex(p:vec3f,n:vec3f,m:u32,i:u32)->Surface{
   let pose=select(f.objects[i].pose,vec4f(0),m>=6u && m<=9u);
   let w=pose.xyz+yaw(p,pose.w);
-  return Surface(f.projection*f.view*vec4f(w,1),w,yaw(n,pose.w),p,m,i);
+  return Surface(f.mapping.projection*f.mapping.view*vec4f(w,1),w,yaw(n,pose.w),p,m,i);
 }
 @vertex fn model(@location(0) pos:vec3f,@location(1) normal:vec3f,
                  @location(2) data:vec2f,@builtin(instance_index) i:u32)->Surface{
@@ -344,7 +379,13 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
 @fragment fn shade(s:Surface)->Pixel{
   if health[0]==0u {discard;}
   let m=s.material;
-  if f.sun.w>0. && !visible(s.world,m>=10u) {discard;}
+  if f.sun.w>0. {
+    if !visible(s.world,m>=10u,f.mapping,f.reproject,false) {discard;}
+    // A single clear sample cannot reveal a treasure or its shadow. Test the
+    // same world point in the prior view so motion doesn't shift the mask.
+    if m!=11u && (f.hasHistory==0. ||
+        !visible(s.world,m>=10u,history.mapping,history.reproject,true)) {discard;}
+  }
   let o=f.objects[s.index];
   if m==11u{
     let r=length(s.local.xz)/f.hit.w;

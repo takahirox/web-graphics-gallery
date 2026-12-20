@@ -2,6 +2,8 @@
 const attachment = (view) => ({ view, loadOp: 'clear', storeOp: 'store' });
 const matrix = (m) => m?.length === 16 && m.every(Number.isFinite);
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+// Five transforms, a reprojection flag and padding, then two limits per cell.
+const historyBytes = (cells) => 328 + 8 * cells;
 
 export function depthFrame(info, format, time, camera) {
   if (!info || !(info.rawValueToMeters > 0 && Number.isFinite(info.rawValueToMeters))) return;
@@ -76,6 +78,8 @@ export class Renderer {
     );
     this.uniform = buffer(624, B.UNIFORM | B.COPY_DST);
     this.health = buffer(8, B.STORAGE | B.COPY_SRC | B.COPY_DST);
+    this.histories = new Map();
+    this.emptyHistory = buffer(historyBytes(1), B.STORAGE);
     this.empty = device.createTexture({
       size: [1, 1],
       format: 'r32float',
@@ -102,6 +106,7 @@ export class Renderer {
         },
         { binding: 2, visibility: 6, buffer: { type: 'storage' } },
         { binding: 3, visibility: 6, buffer: { type: 'storage' } },
+        { binding: 4, visibility: 6, buffer: { type: 'storage' } },
       ],
     });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [bind] });
@@ -110,6 +115,7 @@ export class Renderer {
     const module = d.createShaderModule({ code });
     const inspect = d.createComputePipeline({ layout, compute: { module, entryPoint: 'inspect' } });
     const project = d.createComputePipeline({ layout, compute: { module, entryPoint: 'project' } });
+    const remember = d.createComputePipeline({ layout, compute: { module, entryPoint: 'remember' } });
     const blend = {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
@@ -140,15 +146,20 @@ export class Renderer {
         },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: !patch, depthCompare: 'less' },
       });
-    const result = { bind, inspect, project, patch: pipeline(true), model: pipeline(false) };
+    const result = { bind, inspect, project, remember, patch: pipeline(true), model: pipeline(false) };
     this.cache.set(key, result);
     return result;
   }
   clear() {
+    for (const history of this.histories.values()) history.buffer.destroy();
+    this.histories.clear();
     for (const key of ['ids', 'z', 'sensor', 'viewerDepth']) {
       this[key]?.destroy();
       this[key] = null;
     }
+  }
+  resetVisibility() {
+    for (const history of this.histories.values()) history.time = null;
   }
   resetHealth() {
     this.device.queue.writeBuffer(this.health, 0, new Uint32Array([1]));
@@ -183,6 +194,9 @@ export class Renderer {
     format,
     camera,
     depth,
+    eyeKey,
+    time,
+    previousTime,
     room = false,
     noDepth = false,
     objects = [],
@@ -239,6 +253,26 @@ export class Renderer {
     if (reproject) enc.clearBuffer(this.viewerDepth);
     const u = new Float32Array(156);
     u[148] = reproject ? 1 : 0;
+    let history;
+    if (depth && !aim && (objects.length || blank)) {
+      history = this.histories.get(eyeKey);
+      if (history?.width !== depth.width || history.height !== depth.height) {
+        history?.buffer.destroy();
+        history = {
+          width: depth.width,
+          height: depth.height,
+          buffer: d.createBuffer({
+            size: historyBytes(depth.width * depth.height),
+            usage: GPUBufferUsage.STORAGE,
+          }),
+        };
+        this.histories.set(eyeKey, history);
+      }
+      // Require consecutive tracked views. XR already interrupts on stalls
+      // and pose jumps, and fresh observations can accrue while settling.
+      if (history.time != null && history.time === previousTime) u[150] = 1;
+      history.time = time;
+    }
     if (aim) {
       u[149] = 1;
       u.set(aim, 152);
@@ -268,6 +302,7 @@ export class Renderer {
         { binding: 1, resource: this.depthTexture(depth) },
         { binding: 2, resource: { buffer: this.health } },
         { binding: 3, resource: { buffer: this.viewerDepth } },
+        { binding: 4, resource: { buffer: history?.buffer ?? this.emptyHistory } },
       ],
     });
     const compute = enc.beginComputePass();
@@ -305,6 +340,14 @@ export class Renderer {
       pass.endOcclusionQuery();
     }
     pass.end();
+    // Replace this eye's limits in submission order, independent of mapAsync.
+    if (history) {
+      const save = enc.beginComputePass();
+      save.setPipeline(pipe.remember);
+      save.setBindGroup(0, group);
+      save.dispatchWorkgroups(Math.ceil(depth.width / 8), Math.ceil(depth.height / 8));
+      save.end();
+    }
     // Copy only a small center aperture. IDs are written by the winning fragment.
     const b =
       this.pool.pop() ??
