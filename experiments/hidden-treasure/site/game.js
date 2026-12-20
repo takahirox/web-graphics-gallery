@@ -97,7 +97,11 @@ export class Game {
     if (name === 'move') this.moving = true;
     if (name === 'cancel') this.moving = false;
     if (name === 'remove') w.remove(this.index);
-    if (name === 'undo') w.undo();
+    if (name === 'undo') {
+      w.undo();
+      // A restored snapshot may predate the current anchor mappings.
+      if (this.mode === 'ar' && this.xr.useAnchors && this.count) w.pause();
+    }
     this.index = Math.min(this.index, Math.max(0, this.count - 1));
     this.invalidate();
     this.xr.release(false);
@@ -191,7 +195,14 @@ export class Game {
     const id = batch.every((f) => f.id === batch[0].id) ? batch[0].id : 0;
     this.id = id && id === this.lastID ? id : 0;
     this.lastID = id;
-    if (intent?.id && this.id !== intent.id) {
+    // Reads beyond the frozen batch never extend the wait, but a completed
+    // one can already rule out the pick while an older read is in flight.
+    if (
+      intent?.id &&
+      (this.id !== intent.id ||
+        this.frames.some((f) => f.id !== undefined && f.id !== intent.id))
+    ) {
+      this.id = this.lastID = 0;
       this.pending = null;
       this.update();
       return;
@@ -219,7 +230,6 @@ export class Game {
           if (repair && !this.manual) {
             // Later submissions still describe the old landmark frame.
             this.invalidate();
-            this.xr.rebuild = true;
           }
           this.target = this.lastHit = null;
         } else {
@@ -234,7 +244,13 @@ export class Game {
             this.moving = false;
             this.target = this.lastHit = null;
             this.xr.release(false);
-            this.xr.attach(key, provisional);
+            if (provisional) {
+              this.xr.attach(key, provisional);
+              // Only observations made with the new anchor can establish
+              // stability. Retire overlapping pre-placement reads.
+              this.interrupt();
+              return;
+            }
           } else {
             release();
             this.notice = 'Choose a clear spot closer to home, away from other chests.';

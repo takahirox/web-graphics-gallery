@@ -8,6 +8,7 @@ const safe = (fn) => {
     return null;
   }
 };
+const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
 const xyz = (p) => [p.x, p.y, p.z];
 const yaw = (m) => Math.atan2(m[8], m[10]);
 export const distance = (a, b) => Math.hypot(...a.slice(0, 3).map((v, i) => v - b[i]));
@@ -110,6 +111,7 @@ export class Immersion {
         throw Error('Camera passthrough and touch overlay required.');
       if (s.enabledFeatures && requiredFeatures.some((f) => !s.enabledFeatures.includes(f)))
         throw Error('AR requires WebGPU, hit tests and a touch overlay.');
+      this.useAnchors = s.enabledFeatures?.includes('anchors');
       // Some implementations throw on depth getters when the optional
       // feature wasn't granted. Only query metadata during negotiation.
       const granted = !s.enabledFeatures || s.enabledFeatures.includes('depth-sensing');
@@ -197,10 +199,7 @@ export class Immersion {
     }
   }
   release(all = true) {
-    if (all) {
-      this.generation++;
-      this.rebuild = false;
-    }
+    if (all) this.generation++;
     for (const [key, a] of this.anchors)
       if (all || !this.game.w.retained(key)) {
         safe(() => a?.delete());
@@ -222,7 +221,10 @@ export class Immersion {
   }
   attach(key, promise) {
     const generation = this.generation;
-    promise?.then((a) => {
+    // Reserve the key immediately. Pending or failed creation cannot count
+    // as tracked, and must not spawn another request every frame.
+    this.anchors.set(key, null);
+    promise.then((a) => {
       if (!a) return;
       if (this.generation !== generation || !this.session || !this.game.w.retained(key)) {
         safe(() => a.delete());
@@ -231,8 +233,35 @@ export class Immersion {
       this.anchors.set(key, a);
     });
   }
+  trackAnchors(frame) {
+    const { game: g, space } = this;
+    let tracked = true;
+    // Registration clears all mappings, including those retained for undo.
+    // Rebuild each chest when it becomes active in the new reference space.
+    for (let i = 0; i < g.count; i++) {
+      const key = g.w.item(i, 4);
+      if (!g.active(key)) continue;
+      if (!this.anchors.has(key) && frame.createAnchor && window.XRRigidTransform) {
+        const [x, y, z, a] = [0, 1, 2, 3].map((j) => g.w.item(i, j));
+        const transform = new XRRigidTransform(
+          { x, y, z },
+          { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
+        );
+        this.attach(key, requestAnchor(() => frame.createAnchor(transform, space)));
+      }
+      const anchor = this.anchors.get(key);
+      const transform =
+        anchor &&
+        (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
+        safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
+      if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix)))
+        tracked = false;
+    }
+    return tracked;
+  }
   frame(time, frame) {
     const { session: s, game: g, space, source, binding } = this;
+    this.useAnchors ??= !!frame.createAnchor;
     if (
       this.depthMode === 'probing' &&
       this.usage === 'cpu-optimized' &&
@@ -298,42 +327,7 @@ export class Immersion {
         z: sub.depthStencilTexture.createView(descriptor),
       };
     });
-    if (good && this.rebuild) {
-      this.rebuild = false;
-      if (
-        frame.createAnchor &&
-        window.XRRigidTransform &&
-        (!s.enabledFeatures || s.enabledFeatures.includes('anchors'))
-      ) {
-        for (let i = 0; i < g.count; i++) {
-          const [x, y, z, a, key] = [0, 1, 2, 3, 4].map((j) => g.w.item(i, j));
-          if (!g.active(key)) continue;
-          const transform = new XRRigidTransform(
-            { x, y, z },
-            { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
-          );
-          // A pending or failed repair is an untracked anchor. Only a
-          // successful attachment and a fresh pose can start recovery.
-          this.anchors.set(key, null);
-          this.attach(
-            key,
-            Promise.resolve(safe(() => frame.createAnchor(transform, space))).catch(() => null),
-          );
-        }
-      }
-    }
-    if (good && !g.manual)
-      for (const [key, anchor] of this.anchors) {
-        if (!g.active(key)) continue;
-        const transform =
-          anchor &&
-          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
-          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
-        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix))) {
-          good = false;
-          break;
-        }
-      }
+    if (good && !g.manual && this.useAnchors) good = this.trackAnchors(frame);
     if (!good) {
       g.interrupt();
       for (const v of views) g.renderer.draw({ ...v, noDepth: false, depth: null });
@@ -370,13 +364,12 @@ export class Immersion {
             p,
             yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]),
             anchorYaw: yaw(t.matrix),
-            create: () =>
-              Promise.resolve(
-                safe(() =>
-                  result.createAnchor ? result.createAnchor() : frame.createAnchor?.(t, space),
-                ),
-              ).catch(() => null),
           };
+          if (this.useAnchors)
+            hit.create = () =>
+              requestAnchor(() =>
+                result.createAnchor ? result.createAnchor() : frame.createAnchor(t, space),
+              );
         }
       }
     }
