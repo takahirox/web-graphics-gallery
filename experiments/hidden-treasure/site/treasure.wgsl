@@ -20,6 +20,9 @@ struct Frame {
 @group(0) @binding(1) var sensor: texture_2d<f32>;
 @group(0) @binding(2) var<storage,read_write> health: array<u32,2>;
 @group(0) @binding(3) var<storage,read_write> viewerDepth: array<atomic<u32>>;
+const unknown = 0xffffffffu;
+const minDepth = 0.08;
+const maxDepth = 12.;
 
 // Solve a*x + b*y = v for the two coordinates on a fixed depth plane.
 fn solve(a:vec2f, b:vec2f, v:vec2f) -> vec2f {
@@ -43,15 +46,24 @@ fn project(@builtin(global_invocation_id) tid:vec3u) {
   let size=textureDimensions(sensor);
   if any(tid.xy>=size) {return;}
   let d=f32(textureLoad(sensor,tid.xy,0).r)*f.sun.w;
-  if !(d>0.08 && d<12.) {return;}
+  let valid=d>minDepth && d<maxDepth;
+  // An invalid texel could contain a blocker anywhere in the sensor range.
+  // Bound its entire frustum with the corners of both end planes. Mark these
+  // cells above every measured value so a background splat cannot fill them.
   var lo=vec2f(size);
   var hi=vec2f(-1);
   var nearest=20.;
-  for(var i=0u;i<4u;i++){
-    let tex=vec2f(tid.xy+vec2u(i%2u,i/2u))/vec2f(size);
-    let v=viewerPoint(tex,d);
+  for(var i=0u;i<select(8u,4u,valid);i++){
+    let tex=vec2f(tid.xy+vec2u(i%2u,(i/2u)%2u))/vec2f(size);
+    let plane=select(minDepth,maxDepth,i>=4u);
+    let v=viewerPoint(tex,select(plane,d,valid));
     let clip=f.projection*vec4f(v,1.);
-    if !(clip.w>0.) {return;}
+    if !(clip.w>0.) {
+      // An unknown frustum reaching the eye plane has no finite projected
+      // bounds. Veto this view without a full-screen splat.
+      if !valid {atomicStore(&viewerDepth[size.x*size.y],unknown);}
+      return;
+    }
     let cell=(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5)*vec2f(size);
     lo=min(lo,cell);
     hi=max(hi,cell);
@@ -61,9 +73,10 @@ fn project(@builtin(global_invocation_id) tid:vec3u) {
   let end=min(vec2u(hi),size-1u);
   let start=vec2u(max(lo,vec2f(0)));
   // Invert positive float bits so zero denotes no coverage and nearest wins.
+  let value=select(unknown,~bitcast<u32>(nearest),valid);
   for(var y=start.y;y<=end.y;y++){
     for(var x=start.x;x<=end.x;x++){
-      atomicMax(&viewerDepth[y*size.x+x],~bitcast<u32>(nearest));
+      atomicMax(&viewerDepth[y*size.x+x],value);
     }
   }
 }
@@ -81,7 +94,7 @@ fn depthAt(uv: vec2f) -> f32 {
       let q = p + vec2i(x,y);
       if any(q<vec2i(0)) || any(q>=size) {return 0;}
       let d = f32(textureLoad(sensor,q,0).r)*f.sun.w;
-      if !(d>0.08 && d<12.) {return 0;}
+      if !(d>minDepth && d<maxDepth) {return 0;}
       nearest = min(nearest,d);
     }
   }
@@ -107,7 +120,7 @@ fn visible(p:vec3f, surface:bool, tolerance:f32) -> bool {
   let size=textureDimensions(sensor);
   let q=vec2u(at*vec2f(size));
   let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
-  if bits==0u {return false;}
+  if bits==0u || bits==unknown || atomicLoad(&viewerDepth[size.x*size.y])==unknown {return false;}
   return agrees(bitcast<f32>(~bits),-view.z,surface,tolerance);
 }
 @compute @workgroup_size(1)

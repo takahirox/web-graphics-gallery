@@ -125,8 +125,11 @@ impl Round {
             return;
         }
         if !self.ready() {
+            // The first observation starts the window. Its dt precedes it.
+            if self.stable > 0 {
+                self.settle += dt;
+            }
             self.stable = self.stable.saturating_add(1);
-            self.settle += dt;
             return;
         }
         if self.manual {
@@ -464,6 +467,23 @@ mod tests {
         assert!(!triangle(&q));
         assert!(!triangle(&[p[0], p[1], pose(0.7, 0., 0., 0.)]));
         assert!(!triangle(&[p[0], p[1], pose(0., 0., 1.8, 0.)]));
+    }
+    #[test]
+    fn recovery_requires_both_time_and_samples() {
+        let mut g = Round::default();
+        for dt in [200., 11., 11., 11., 11., 75.] {
+            g.tick(dt);
+            assert!(!g.ready());
+        }
+        g.tick(1.);
+        assert!(g.ready());
+        g.pause();
+        for _ in 0..4 {
+            g.tick(50.);
+            assert!(!g.ready());
+        }
+        g.tick(10.);
+        assert!(g.ready());
     }
     #[test]
     fn anchor_stability_window() {

@@ -225,7 +225,8 @@ export class Renderer {
     }
     const pipe = this.pipelines(format, depth?.format === 'r16uint');
     const reproject = depth && depth.view.some((v, i) => v !== camera.view[i]);
-    const bytes = reproject ? depth.width * depth.height * 4 : 4;
+    // One extra word flags unbounded projections for this view.
+    const bytes = reproject ? (depth.width * depth.height + 1) * 4 : 4;
     if (!this.viewerDepth || this.viewerDepth.size < bytes) {
       this.viewerDepth?.destroy();
       this.viewerDepth = d.createBuffer({

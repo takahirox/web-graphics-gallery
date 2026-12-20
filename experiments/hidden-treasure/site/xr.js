@@ -29,13 +29,13 @@ function pose(p, level = false) {
   const m = p?.transform?.matrix;
   return !p?.emulatedPosition && rigid(m) && (!level || m[5] > 0.995) ? p.transform : null;
 }
-function settled(first, current) {
-  if (distance(first.eye, current.eye) > 0.05) return false;
+function withinMotion(first, current, meters, minCosine) {
+  if (distance(first.eye, current.eye) > meters) return false;
   // trace(R0ᵀ R) = 1 + 2 cos(angle), including rotation about the view axis.
   let trace = 0;
   for (let column = 0; column < 12; column += 4)
     for (let i = column; i < column + 3; i++) trace += first.matrix[i] * current.matrix[i];
-  return trace >= 1 + 2 * Math.cos(Math.PI / 30);
+  return trace >= 1 + 2 * minCosine;
 }
 function smooth(light, probe, frame, space, dt) {
   let goal = neutral();
@@ -203,7 +203,7 @@ export class Immersion {
     }
     for (const [key, a] of this.anchors)
       if (all || !this.game.w.retained(key)) {
-        safe(() => a.delete());
+        safe(() => a?.delete());
         this.anchors.delete(key);
       }
   }
@@ -250,35 +250,17 @@ export class Immersion {
     }
     const eye = devicePose && xyz(devicePose.position);
     let good = !!eye && dt > 0 && dt <= 250;
-    if (good && this.previous) {
-      const m = devicePose.matrix,
-        p = this.previous.matrix;
-      if (
-        distance(this.previous.eye, eye) > 0.28 ||
-        m[8] * p[8] + m[9] * p[9] + m[10] * p[10] < 0.82
-      )
-        good = false;
-    }
-    this.previous = eye ? { eye, matrix: devicePose.matrix } : null;
+    const current = eye ? { eye, matrix: devicePose.matrix } : null;
+    if (good && this.previous) good = withinMotion(this.previous, current, 0.28, 0.82);
+    this.previous = current;
     // Compare the whole recovery window to one pose. A new interruption
     // retires both that pose and all outstanding observations via the epoch.
     if (g.ready) this.settling = null;
     else if (good) {
       if (this.settling?.epoch !== g.epoch)
-        this.settling = { epoch: g.epoch, pose: this.previous };
-      else good = settled(this.settling.pose, this.previous);
+        this.settling = { epoch: g.epoch, pose: current };
+      else good = withinMotion(this.settling.pose, current, 0.05, Math.cos(Math.PI / 30));
     }
-    if (good && !g.manual)
-      for (const [key, anchor] of this.anchors) {
-        if (!g.active(key)) continue;
-        const transform =
-          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
-          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
-        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix))) {
-          good = false;
-          break;
-        }
-      }
     const views = viewer.views.map((v) => {
       const sub = binding.getViewSubImage(this.layer, v),
         descriptor = sub.getViewDescriptor();
@@ -316,6 +298,42 @@ export class Immersion {
         z: sub.depthStencilTexture.createView(descriptor),
       };
     });
+    if (good && this.rebuild) {
+      this.rebuild = false;
+      if (
+        frame.createAnchor &&
+        window.XRRigidTransform &&
+        (!s.enabledFeatures || s.enabledFeatures.includes('anchors'))
+      ) {
+        for (let i = 0; i < g.count; i++) {
+          const [x, y, z, a, key] = [0, 1, 2, 3, 4].map((j) => g.w.item(i, j));
+          if (!g.active(key)) continue;
+          const transform = new XRRigidTransform(
+            { x, y, z },
+            { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
+          );
+          // A pending or failed repair is an untracked anchor. Only a
+          // successful attachment and a fresh pose can start recovery.
+          this.anchors.set(key, null);
+          this.attach(
+            key,
+            Promise.resolve(safe(() => frame.createAnchor(transform, space))).catch(() => null),
+          );
+        }
+      }
+    }
+    if (good && !g.manual)
+      for (const [key, anchor] of this.anchors) {
+        if (!g.active(key)) continue;
+        const transform =
+          anchor &&
+          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
+          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
+        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix))) {
+          good = false;
+          break;
+        }
+      }
     if (!good) {
       g.interrupt();
       for (const v of views) g.renderer.draw({ ...v, noDepth: false, depth: null });
@@ -338,27 +356,6 @@ export class Immersion {
         else if (elapsed >= 3000) this.depthMode = 'off';
         g.update();
       });
-    }
-    if (this.rebuild) {
-      this.rebuild = false;
-      if (
-        frame.createAnchor &&
-        window.XRRigidTransform &&
-        (!s.enabledFeatures || s.enabledFeatures.includes('anchors'))
-      ) {
-        for (let i = 0; i < g.count; i++) {
-          const [x, y, z, a, key] = [0, 1, 2, 3, 4].map((j) => g.w.item(i, j));
-          if (!g.active(key)) continue;
-          const transform = new XRRigidTransform(
-            { x, y, z },
-            { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
-          );
-          this.attach(
-            key,
-            Promise.resolve(safe(() => frame.createAnchor(transform, space))).catch(() => null),
-          );
-        }
-      }
     }
     this.budget.sample(dt);
     smooth(this.light, this.probe, frame, space, dt);
