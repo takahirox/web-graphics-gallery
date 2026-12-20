@@ -38,6 +38,11 @@
     }
   ],
   "xr": {
+    "reticle": {
+      "left": 159,
+      "right": 159,
+      "sum": 30846
+    },
     "full": {
       "left": 1093,
       "right": 1093,
@@ -62,12 +67,21 @@
     "withoutDepth": [
       "unsupported",
       "ungranted",
+      "rejectedAnchors",
       "missing",
       "invalid",
+      "stalledInvalid",
+      "stalledHealthy",
       "veto",
-      "stripes"
+      "stripes",
+      "patch",
+      "shift",
+      "footprint",
+      "asymmetric",
+      "sensorAim",
+      "sensorPick"
     ],
-    "ends": 14,
-    "deletes": 8
+    "ends": 25,
+    "deletes": 11
   }
 }

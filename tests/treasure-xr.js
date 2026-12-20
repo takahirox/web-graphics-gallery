@@ -830,7 +830,7 @@ export async function exerciseXR(page) {
     }
     f.depth = 'missing';
     const frozen = w.status(6);
-    await step(110);
+    await step(120);
     await dark();
     check(
       !g.ready && w.status(6) === frozen && g.xr.depthMode === 'enabled',
@@ -1131,6 +1131,8 @@ export async function exerciseXR(page) {
       'rejectedAnchors',
       'missing',
       'invalid',
+      'stalledInvalid',
+      'stalledHealthy',
       'veto',
       'stripes',
       'patch',
@@ -1158,6 +1160,26 @@ export async function exerciseXR(page) {
       if (f.unsupported || f.ungranted) {
         await step(9);
         check(f.depthReads === before, 'queried unavailable sensor');
+      } else if (reason === 'stalledInvalid' || reason === 'stalledHealthy') {
+        f.depth = reason === 'stalledInvalid' ? 'invalid' : 'far';
+        const delayed = holdReads();
+        const first = step();
+        delayed.restore();
+        f.depth = 'missing';
+        await step(100);
+        const atDeadline = f.depthReads;
+        await step(7);
+        check(g.xr.depthMode === 'probing' && !g.ready, 'short probe grace ' + reason);
+        await step();
+        check(
+          g.xr.depthMode === 'off' && g.xr.pendingProbes === 0 && f.depthReads === atDeadline,
+          'probe drain exceeded 3250 ms of tracked time ' + reason,
+        );
+        await step(9);
+        check(g.ready && g.target, 'unresolved probe blocked survey ' + reason);
+        delayed.reads[0]();
+        await first;
+        check(g.xr.depthMode === 'off' && g.xr.pendingProbes === 0, 'expired probe ' + reason);
       } else {
         await step(20);
         check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate ' + reason);

@@ -45,13 +45,12 @@ pixel counts.
 
 ### Depth availability and delayed confirmations
 
-The XR harness exercised six startup cases that selected no-depth AR.
-Two lacked supported depth usage or a grant. Four supplied unusable data
-for the three-second probe. These covered missing frames, all-zero samples,
-an invalid patch projecting across the eye plane and invalid columns 0, 60
+The XR harness exercised 15 startup cases that selected no-depth AR.
+These included unsupported depth usage, a missing grant, missing frames,
+all-zero samples, an invalid patch projecting across the eye plane and invalid columns 0, 60
 and 120 with a 5 cm horizontal sensor offset. The three columns left most
 raw samples valid but their projected uncertainty covered the viewer.
-In all six cases the harness used an XR projection layer, marked three
+In all 15 cases the harness used an XR projection layer, marked three
 points, placed a chest, switched players, recovered from a missing pose and
 an unknown reset, collected against a synthetic foreground blocker and
 replayed. It verified the setup warning and that sensor reads stopped.
@@ -59,7 +58,19 @@ replayed. It verified the setup warning and that sensor reads stopped.
 In an established hunt, both projection failures paused the clock for
 12 frames, canceled a pending collection and kept the layer clear through
 four fresh frames. By eight fresh frames the chest was selectable again.
-Removing depth for 110 frames (3.3 s) also preserved depth-enabled mode.
+Removing depth for 120 frames (3.6 s) also froze the clock and preserved
+depth-enabled mode.
+
+For AC3, `npm run test:treasure` held the first GPU result in two runs,
+one invalid and one healthy, then supplied missing depth every 30 ms.
+Sensor reads stopped after the three-second sampling window. The game
+was still waiting at 3,240 ms of fixture time and selected no-depth AR
+at 3,270 ms, the first frame past the 250 ms grace period. The survey
+was ready by 3,540 ms with the result still held. Releasing either result
+left the mode unchanged and the pending count at zero.
+The refreshed `xr` section of [results.json](results.json) includes these
+runs as `stalledInvalid` and `stalledHealthy`. The preview measurements
+come from the earlier run on the same adapter.
 
 After 99 missing frames at 30 ms intervals, the harness delayed one healthy
 GPU result until missing frames crossed the startup deadline. The session
