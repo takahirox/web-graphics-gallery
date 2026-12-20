@@ -216,7 +216,11 @@ export class Game {
           const repair = this.manual;
           if (!w.mark(...hit.p, ...eye))
             this.notice = 'Marks did not fit. Retry A, B, C with unequal spacing.';
-          if (repair && !this.manual) this.xr.rebuild = true;
+          if (repair && !this.manual) {
+            // Later submissions still describe the old landmark frame.
+            this.invalidate();
+            this.xr.rebuild = true;
+          }
           this.target = this.lastHit = null;
         } else {
           const key = w.place(
