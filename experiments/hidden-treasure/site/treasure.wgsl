@@ -128,11 +128,20 @@ fn covered(uv:vec2f) -> bool {
   let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
   return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && depthAt(sensorUV)>0.;
 }
-// Probe the aim ray and the same 5×5 pixel centers used for picking.
-// Startup doesn't require a surface hit or a particular viewing angle.
-fn aimCovered() -> bool {
-  let clip=f.projection*(f.view*f.aim);
-  if !(clip.w>0.) || !covered(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5) {return false;}
+fn footprintPoint(j:i32) -> vec3f {
+  return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
+}
+fn projectedCoverage(p:vec4f) -> bool {
+  let clip=f.projection*(f.view*p);
+  return clip.w>0. && covered(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5);
+}
+// Check the aim, placement footprint and 5×5 picking aperture. Startup
+// needs coverage, not a real surface at the probe distance.
+fn startupCovered() -> bool {
+  if !projectedCoverage(f.aim) {return false;}
+  for(var j=0; j<9; j++){
+    if !projectedCoverage(vec4f(footprintPoint(j),1.)) {return false;}
+  }
   let size=f.viewport.zw;
   let center=floor(size*0.5)+0.5;
   for(var y=-2;y<=2;y++){
@@ -187,12 +196,11 @@ fn inspect(){
   }
   // Keep failures across submissions, even when the CPU hasn't mapped the
   // first failed read yet. Only a new probe or recovery can clear the latch.
-  health[0] &= u32(n>=6u && (f.probing==0. || aimCovered()));
-  var supported = f.hit.w>0.;
-  if supported && f.sun.w>0. {
+  health[0] &= u32(n>=6u && (f.probing==0. || startupCovered()));
+  var supported = f.hit.w>0. && f.probing==0.;
+  if supported {
     for(var j=0; j<9; j++){
-      let p = f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
-      if !visible(p,true) {supported=false;}
+      if !visible(footprintPoint(j),true) {supported=false;}
     }
   }
   health[1]=u32(supported);

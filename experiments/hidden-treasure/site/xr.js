@@ -10,6 +10,8 @@ const safe = (fn) => {
 };
 const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
 const retryDelays = [100, 200, 400];
+const maxPlacementDistance = 2.5;
+export const placementRadius = 0.139;
 const xyz = (p) => [p.x, p.y, p.z];
 const yaw = (m) => Math.atan2(m[8], m[10]);
 export const distance = (a, b) => Math.hypot(...a.slice(0, 3).map((v, i) => v - b[i]));
@@ -378,11 +380,14 @@ export class Immersion {
       // The hit source follows viewer-space -Z, which need not project to
       // the middle of an XRView. Use the hit for per-eye parallax if present.
       const hit = safe(() => pose(frame.getHitTestResults(source)[0]?.getPose(space)));
-      const aim = hit
-        ? [...xyz(hit.position), 1]
-        : [-devicePose.matrix[8], -devicePose.matrix[9], -devicePose.matrix[10], 0];
+      const forward = [-devicePose.matrix[8], -devicePose.matrix[9], -devicePose.matrix[10]];
+      const aim = hit ? [...xyz(hit.position), 1] : [...forward, 0];
+      // Probe the smallest projected chest footprint along the hit ray.
+      // A close surface or a missing hit shouldn't rule out usable depth.
+      const center = eye.map((x, i) => x + forward[i] * maxPlacementDistance);
+      const footprint = [...center, placementRadius];
       const reads = views.map((v) =>
-        g.renderer.draw({ ...v, blank: true, aim, light: this.light, rays: 2 }),
+        g.renderer.draw({ ...v, blank: true, aim, hit: footprint, light: this.light, rays: 2 }),
       );
       return Promise.all(reads).then((results) => {
         if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
@@ -400,7 +405,7 @@ export class Immersion {
       const t = result && safe(() => pose(result.getPose(space), true));
       if (t) {
         const p = xyz(t.position);
-        if (distance(p, eye) < 2.5 && distance(p, eye) > 0.23) {
+        if (distance(p, eye) < maxPlacementDistance && distance(p, eye) > 0.23) {
           hit = {
             p,
             yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]),
