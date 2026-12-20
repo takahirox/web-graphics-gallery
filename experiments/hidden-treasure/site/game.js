@@ -74,6 +74,7 @@ export class Game {
     } else this.start(this.goal);
   }
   leave(message) {
+    this.coverHandoff = false;
     if (this.mode === 'ar') {
       this.saved = !['survey', 'done'].includes(this.phase);
       this.interrupt();
@@ -117,6 +118,9 @@ export class Game {
       if (this.target) this.pending = { p: this.target.p };
     } else if (phase === 'hide') {
       w.pass();
+      // Without a viewer pose we cannot acquire a new projection image.
+      // Cover the last hiding frame even if the seeker taps immediately.
+      this.coverHandoff = this.mode === 'ar';
       this.invalidate();
       this.xr.release(false);
       this.resetView?.();
@@ -190,6 +194,8 @@ export class Game {
     });
   }
   accept(batch) {
+    // Only a healthy readback from the current epoch can retire the cover.
+    this.coverHandoff = false;
     const { w, phase } = this;
     const { eye } = batch.at(-1);
     const { intent, hit, testing, provisional } = batch[0];

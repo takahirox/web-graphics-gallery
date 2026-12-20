@@ -278,16 +278,18 @@ export function installXR() {
           Object.assign(f.sensor, { texture: f.texture, getViewDescriptor: descriptor });
         } else f.sensor.data = data.buffer;
       }
-      // Emulate compositor clearing opaque textures, including null viewer frames.
-      const enc = f.device.createCommandEncoder();
-      enc
-        .beginRenderPass({
-          colorAttachments: [
-            { view: f.color.createView(descriptor()), loadOp: 'clear', storeOp: 'store' },
-          ],
-        })
-        .end();
-      f.device.queue.submit([enc.finish()]);
+      // Some compositors retain the previous image when there is no new view.
+      if (!f.retainProjection) {
+        const enc = f.device.createCommandEncoder();
+        enc
+          .beginRenderPass({
+            colorAttachments: [
+              { view: f.color.createView(descriptor()), loadOp: 'clear', storeOp: 'store' },
+            ],
+          })
+          .end();
+        f.device.queue.submit([enc.finish()]);
+      }
       await f.cb(f.now, frame);
     }
   };
@@ -509,16 +511,46 @@ export async function exerciseXR(page) {
     await confirm(points[0], true);
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
-    await step(5);
+    await step(8);
     await overlay('hide');
+    const root = f.options.domOverlay.root;
+    function covered() {
+      const style = getComputedStyle(root);
+      const rect = root.getBoundingClientRect();
+      return (
+        style.backgroundColor.startsWith('rgb(') &&
+        style.opacity === '1' &&
+        style.visibility === 'visible' &&
+        rect.left <= 0 &&
+        rect.top <= 0 &&
+        rect.right >= innerWidth &&
+        rect.bottom >= innerHeight
+      );
+    }
+    f.retainProjection = true;
+    const hideReads = holdReads();
+    const lastHide = step();
+    const hiding = await f.read();
+    check(hiding.sum > 0 && !covered(), 'visible chest before handoff');
     await click();
-    check(g.phase === 'pass', 'pass');
+    check(g.phase === 'pass' && covered(), 'immediate handoff cover');
+    hideReads.restore();
+    hideReads.reads[0]();
+    await lastHide;
+    check(covered(), 'late hiding readback removed cover');
     f.nullPose = true;
-    await step();
-    await dark();
+    for (let i = 0; i < 3; i++) {
+      await step();
+      check((await f.read()).sum === hiding.sum, 'fixture lost retained hiding image');
+      check(!g.ready && covered(), 'retained hiding image exposed during handoff');
+    }
     f.nullPose = false;
-    await step(7);
+    await step(4);
     await dark();
+    check(!g.ready, 'handoff resumed before tracking settled');
+    await step(3);
+    await dark();
+    f.retainProjection = false;
     check(!g.objects().length && document.getElementById('edits').hidden, 'handoff');
     f.focus = points[2];
     await step(8);
@@ -531,6 +563,7 @@ export async function exerciseXR(page) {
     f.depth = 'far';
     await step(9);
     const full = await f.read();
+    check(getComputedStyle(root).backgroundColor === 'rgba(0, 0, 0, 0)', 'seek view covered');
     check(full.left > 300 && full.right > 300 && g.id === 1, 'visible geometry');
     await overlay('seek');
     // Alternate a local 36×28 sensor patch at 30 ms intervals. The rest of
