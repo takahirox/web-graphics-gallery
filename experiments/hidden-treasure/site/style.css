@@ -209,6 +209,9 @@ main:fullscreen,
 main:xr-overlay {
   background: transparent;
 }
+main.covered {
+  background: #091c21;
+}
 @media (min-width: 740px) {
   #home {
     width: max(39%, 430px);
