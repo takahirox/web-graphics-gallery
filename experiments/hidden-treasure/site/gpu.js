@@ -74,7 +74,7 @@ export class Renderer {
       0,
       new Uint8Array(w.memory.buffer, offset, this.end * 32),
     );
-    this.uniform = buffer(608, B.UNIFORM | B.COPY_DST);
+    this.uniform = buffer(624, B.UNIFORM | B.COPY_DST);
     this.health = buffer(8, B.STORAGE | B.COPY_SRC | B.COPY_DST);
     this.empty = device.createTexture({
       size: [1, 1],
@@ -190,7 +190,7 @@ export class Renderer {
     light,
     rays,
     blank = false,
-    probing = false,
+    aim,
     profile = false,
   }) {
     const d = this.device,
@@ -237,9 +237,12 @@ export class Renderer {
       });
     }
     if (reproject) enc.clearBuffer(this.viewerDepth);
-    const u = new Float32Array(152);
+    const u = new Float32Array(156);
     u[148] = reproject ? 1 : 0;
-    u[149] = probing ? 1 : 0;
+    if (aim) {
+      u[149] = 1;
+      u.set(aim, 152);
+    }
     u.set(camera.projection);
     u.set(camera.view, 16);
     u.set(depth?.projection ?? camera.projection, 32);
