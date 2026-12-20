@@ -62,11 +62,14 @@ collection distance still apply. No simulated room is drawn in AR.
 
 When the browser omits depth or exposes no usable format/API, this mode
 starts immediately. Otherwise, the projection layer stays blank during a
-bounded startup check. The first healthy sensor frame in every view locks
-in occlusion. If three seconds of tracked frame time pass without that
-success, the session proceeds without sampling depth. The decision holds
-until session end, including replay. Once depth is established any subsequent
-loss pauses play, regardless of duration. Quality changes cannot disable it.
+bounded startup check. To lock in occlusion, one frame must pass the
+distributed depth checks in every view and cover the aim point and all
+25 pixels of the central picking aperture. No surface hit is needed.
+If no frame qualifies in three seconds of tracked frame time, the session
+proceeds without sampling depth. The decision holds until session end,
+including replay. Once depth is established, local gaps block affected
+pixels and interactions. Loss of overall depth coverage pauses play,
+regardless of duration. Quality changes cannot disable depth.
 
 During a pause, stop walking and face a familiar, textured, well-lit area.
 The app can observe poses, visibility, depth and reset events. It cannot
@@ -92,8 +95,10 @@ world-to-local mapping M. [The session driver](site/xr.js) owns XR objects.
 
 * A hit must be 0.23–2.5 m away with normal Y above 0.995. Two supported hits
   within 35 mm of each other enable confirmation. A fresh frame validates
-  the tap. With depth enabled, nine floor samples must agree within 65 mm, allowing for depth
-  quantization and the slope of the footprint in camera space.
+  the tap. With depth enabled, all nine floor samples must meet the same
+  −23 to +65 mm depth limits as the reticle. A WebGPU occlusion query also
+  requires visible reticle pixels in each view. If a shallow angle clips
+  the reticle, move closer or look down more steeply.
 * When [anchors](https://immersive-web.github.io/anchors/) are available,
   keep the hit-relative offset A₀⁻¹ C₀. Use the current A times this offset.
   Compare against M C, without applying M again. More than 55 mm or about
@@ -103,10 +108,13 @@ world-to-local mapping M. [The session driver](site/xr.js) owns XR objects.
   These tighter limits keep motion below roughly a tenth of the chest
   width and catch oscillation even inside the absolute drift limit.
   After recovery, compare consecutive poses using the same limits.
-  Loss of any relevant anchor pauses all
-  active play to avoid leaking which object was lost. Collected objects
-  stop participating after their animation. Without anchors, use M C and
-  the runtime's stable local tracking. Unreported drift remains possible.
+  Loss of any relevant anchor pauses all active play to avoid leaking which
+  object was lost. Keep at most one pending request per chest. If creation
+  fails, retry from the current mapping after 100 ms, then 200 ms, then
+  every 400 ms until successful or released. Resume only after tracked
+  poses stabilize. Collected objects stop participating after their
+  animation. Without anchors, use M C and the runtime's stable local
+  tracking. Unreported drift remains possible.
 * A [reset transform](https://www.w3.org/TR/webxr/#xrreferencespaceevent-interface)
   D gives the new origin in old coordinates, so M becomes D⁻¹ M. Only finite,
   right-handed rigid transforms preserving gravity (up cosine above 0.9999)

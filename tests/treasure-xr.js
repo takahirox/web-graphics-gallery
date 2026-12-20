@@ -4,6 +4,7 @@ export function installXR() {
   const f = (window.fixture = {
     calls: 0,
     depthReads: 0,
+    rebuilds: 0,
     ends: 0,
     deletes: 0,
     cancels: 0,
@@ -136,7 +137,8 @@ export function installXR() {
   });
   const frame = {
     async createAnchor({ position, orientation }, space) {
-      if (space !== f.space || f.noAnchors) throw Error('Cannot rebuild');
+      f.rebuilds++;
+      if (space !== f.space || f.noAnchors || f.rejectAnchors) throw Error('Cannot rebuild');
       if (f.anchorDelay) await f.anchorDelay;
       const a = {
         anchorSpace: {
@@ -174,9 +176,11 @@ export function installXR() {
       if (f.noHit) return [];
       return [
         {
-          getPose: () => ({ transform: transform(local(f.focus), f.origin[3], f.wall ? 1.57 : 0) }),
+          getPose: () => ({
+            transform: transform(local(f.focus), f.origin[3] + (f.hitYaw ?? 0), f.wall ? 1.57 : 0),
+          }),
           createAnchor: async () => {
-            if (f.noAnchors) throw Error('No anchor support');
+            if (f.noAnchors || f.rejectAnchors) throw Error('Cannot attach');
             const anchorSpace = f.focus.slice();
             if (f.anchorDelay) await f.anchorDelay;
             const a = {
@@ -209,7 +213,7 @@ export function installXR() {
       f.now += interval;
       const [x, y, z] = f.focus;
       const floor = f.depth === 'floor';
-      const el = floor ? 0.83 : 0;
+      const el = floor ? (f.elevation ?? 0.83) : 0;
       const distance = f.distance || 0.85;
       const eye = local([
         x,
@@ -230,7 +234,8 @@ export function installXR() {
           let d = floor
             ? (distance * Math.sin(el)) / (Math.sin(el) + Math.cos(el) * ((j + 0.5) / height - 0.5))
             : 3.2;
-          if (f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64))) d = 0.42;
+          if (f.blocked || f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64)))
+            d = 0.42;
           if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
           if (f.depth === 'stripes' && k % 60 === 0) d = 0;
           if (f.patch != null && k >= f.patch && k < f.patch + 8 && j >= 48 && j < 56) d = 0;
@@ -463,6 +468,28 @@ export async function exerciseXR(page) {
     f.wall = false;
     await survey(points, true);
     check(g.phase === 'hide', 'survey');
+    // At this grazing angle the nearest depth in the 3×3 filter is
+    // foreground relative to the hit. No reticle survives clipping.
+    f.focus = points[0];
+    for (const blocked of [false, true]) {
+      f.blocked = blocked;
+      f.elevation = blocked ? 0.83 : 0.5;
+      f.distance = blocked ? 0.85 : 2.2;
+      await step(9);
+      await dark();
+      check(
+        g.ready && !g.target && document.getElementById('action').disabled,
+        blocked ? 'foreground blocker' : 'hidden grazing reticle',
+      );
+      g.action();
+      await step();
+      check(!g.count && !f.anchors.size, 'invisible placement');
+    }
+    f.blocked = false;
+    f.elevation = f.distance = undefined;
+    await step(9);
+    const reticle = await f.read();
+    check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
     await confirm(points[0], true);
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
@@ -890,7 +917,6 @@ export async function exerciseXR(page) {
     }
     check(!g.ready && !g.manual && !g.objects().length, 'post-fit stability');
     let resolveAnchor;
-    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
     async function concealed(n, reason) {
       for (let i = 0; i < n; i++) {
         await step();
@@ -898,7 +924,16 @@ export async function exerciseXR(page) {
         check(!g.ready && !g.id && w.status(6) === fitTime && w.status(5) === 1, reason);
       }
     }
-    await concealed(7, 'waiting for anchor creation');
+    f.rejectAnchors = true;
+    const attempts = f.rebuilds;
+    await concealed(9, 'rejected repair');
+    const failed = f.rebuilds;
+    check(failed > attempts && failed < attempts + 9, 'bounded repair requests');
+    f.rejectAnchors = false;
+    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
+    await concealed(20, 'waiting for anchor creation');
+    await concealed(7, 'pending repair');
+    check(f.rebuilds === failed + 1, 'one outstanding repair');
     f.lostAnchor = true;
     resolveAnchor();
     f.anchorDelay = null;
@@ -1027,16 +1062,46 @@ export async function exerciseXR(page) {
     await click();
     await step(67);
     check(g.phase === 'done' && w.status(5) === 1, 'restored chest collected');
+    await click();
+    await survey();
+    f.rejectAnchors = true;
+    f.hitYaw = 0.6;
+    await confirm(points[0]);
+    await waitForPose('rejected hit anchor', 10);
+    f.rejectAnchors = false;
+    f.hitYaw = 0;
+    await step(25);
+    check(
+      g.ready && f.anchors.size === 1 && Math.abs(w.item(0, 3) - next[3]) < 0.001,
+      'retry hit anchor without rotating the chest',
+    );
+    f.rejectAnchors = true;
+    await click('repair');
+    await survey();
+    await waitForPose('rejected reconstruction after alignment', 10);
+    f.rejectAnchors = false;
+    await step(25);
+    check(g.ready && !g.manual && f.anchors.size === 1 && g.count === 1, 'retry reconstruction');
     await f.session.end();
     f.noAnchors = true;
     f.origin = [0, 0, 0, 0];
-    for (const reason of ['unsupported', 'ungranted', 'missing', 'invalid', 'veto', 'stripes']) {
+    for (const reason of [
+      'unsupported',
+      'ungranted',
+      'missing',
+      'invalid',
+      'veto',
+      'stripes',
+      'patch',
+      'shift',
+    ]) {
       f.unsupported = reason === 'unsupported';
       f.ungranted = reason === 'ungranted';
       f.behind = reason === 'veto' ? 0.1 : 0;
       f.offset = reason === 'stripes' ? 0.05 : 0;
-      f.patch = reason === 'veto' ? 5 : undefined;
-      f.depth = reason;
+      f.patch = reason === 'veto' ? 5 : reason === 'patch' ? 60 : undefined;
+      f.shift = reason === 'shift' ? 0.52 : 0;
+      f.depth = ['patch', 'shift'].includes(reason) ? 'floor' : reason;
       f.focus = points[0];
       const before = f.depthReads;
       await begin();
@@ -1046,7 +1111,7 @@ export async function exerciseXR(page) {
         check(f.depthReads === before, 'queried unavailable sensor');
       } else {
         await step(20);
-        check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate');
+        check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate ' + reason);
         await step(90);
       }
       check(
@@ -1058,7 +1123,6 @@ export async function exerciseXR(page) {
       const reads = f.depthReads;
       f.offset = 0;
       f.behind = 0;
-      f.patch = undefined;
       await survey(points, f.unsupported);
       await confirm(points[0], f.unsupported);
       await click();
@@ -1113,6 +1177,8 @@ export async function exerciseXR(page) {
       );
       withoutDepth.push(reason);
       await original.end();
+      f.patch = undefined;
+      f.shift = 0;
       f.origin = [0, 0, 0, 0];
     }
     f.ungranted = f.unsupported = false;
@@ -1136,6 +1202,13 @@ export async function exerciseXR(page) {
     f.depth = 'floor';
     await step(9);
     check(g.ready && g.target, 'survey after delayed success');
+    f.patch = 60;
+    await step(110);
+    await dark();
+    check(!g.target && g.xr.depthMode === 'enabled', 'local loss cannot downgrade depth');
+    f.patch = undefined;
+    await step(9);
+    check(g.target, 'fresh center coverage');
     f.depth = 'missing';
     await step();
     check(!g.ready && !g.target && g.xr.depthMode === 'enabled', 'loss during survey');
@@ -1163,8 +1236,9 @@ export async function exerciseXR(page) {
     g.device.destroy();
     await g.device.lost;
     await new Promise(requestAnimationFrame);
-    check(g.lost && !g.xr.session && f.cancels === 13, 'device loss');
+    check(g.lost && !g.xr.session && f.cancels === 15, 'device loss');
     return {
+      reticle,
       full,
       partial,
       reprojection,

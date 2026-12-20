@@ -82,9 +82,10 @@ export class Renderer {
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
     this.pool = [];
+    this.reticle = device.createQuerySet({ type: 'occlusion', count: 1 });
+    this.resolve = buffer(16, B.QUERY_RESOLVE | B.COPY_SRC);
     if (device.features.has('timestamp-query')) {
       this.query = device.createQuerySet({ type: 'timestamp', count: 2 });
-      this.resolve = buffer(16, B.QUERY_RESOLVE | B.COPY_SRC);
     }
   }
   pipelines(format, uint) {
@@ -189,6 +190,7 @@ export class Renderer {
     light,
     rays,
     blank = false,
+    probing = false,
     profile = false,
   }) {
     const d = this.device,
@@ -237,6 +239,7 @@ export class Renderer {
     if (reproject) enc.clearBuffer(this.viewerDepth);
     const u = new Float32Array(152);
     u[148] = reproject ? 1 : 0;
+    u[149] = probing ? 1 : 0;
     u.set(camera.projection);
     u.set(camera.view, 16);
     u.set(depth?.projection ?? camera.projection, 32);
@@ -248,7 +251,9 @@ export class Renderer {
     );
     const list = blank ? [] : objects;
     for (const [i, item] of list.entries()) u.set(item, 100 + i * 8);
-    if (hit && !blank) {
+    const marker = hit && !blank;
+    if (marker) {
+      passDesc.occlusionQuerySet = this.reticle;
       u.set(hit, 96);
       u.set(hit.slice(0, 3), 140);
     }
@@ -290,9 +295,11 @@ export class Renderer {
     if (list.length) pass.draw(6, list.length);
     pass.setPipeline(pipe.model);
     if (list.length) pass.draw(this.split, list.length);
-    if (hit && !blank) {
+    if (marker) {
       pass.setPipeline(pipe.patch);
+      pass.beginOcclusionQuery(0);
       pass.draw(6, 1, 0, 5);
+      pass.endOcclusionQuery();
     }
     pass.end();
     // Copy only a small center aperture. IDs are written by the winning fragment.
@@ -305,6 +312,12 @@ export class Renderer {
       [5, 5],
     );
     enc.copyBufferToBuffer(this.health, 0, b, 1280, 8);
+    // The footprint probes alone cannot prove that the thin ring survived
+    // rasterization, sensor clipping and the virtual depth test.
+    if (marker) {
+      enc.resolveQuerySet(this.reticle, 0, 1, this.resolve, 0);
+      enc.copyBufferToBuffer(this.resolve, 0, b, 1288, 8);
+    }
     if (timed) {
       enc.resolveQuerySet(this.query, 0, 2, this.resolve, 0);
       enc.copyBufferToBuffer(this.resolve, 0, b, 1296, 16);
@@ -320,7 +333,7 @@ export class Renderer {
       const result = {
         id,
         healthy: !!a[320],
-        supported: !!a[321],
+        supported: !!a[321] && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
         gpu: timed ? Number(times[1] - times[0]) / 1e6 : null,
       };
       b.unmap();

@@ -80,7 +80,6 @@ export class Immersion {
   constructor(game) {
     this.game = game;
     this.anchors = new Map();
-    this.generation = 0;
   }
   async start(root, resume) {
     if (this.session || this.starting) return;
@@ -199,10 +198,9 @@ export class Immersion {
     }
   }
   release(all = true) {
-    if (all) this.generation++;
-    for (const [key, a] of this.anchors)
+    for (const [key, entry] of this.anchors)
       if (all || !this.game.w.retained(key)) {
-        safe(() => a?.delete());
+        safe(() => entry.anchor?.delete());
         this.anchors.delete(key);
       }
   }
@@ -219,18 +217,18 @@ export class Immersion {
     this.cleanup(message);
     if (s) await safe(() => s.end())?.catch(() => {});
   }
-  attach(key, promise) {
-    const generation = this.generation;
-    // Reserve the key immediately. Pending or failed creation cannot count
-    // as tracked, and must not spawn another request every frame.
-    this.anchors.set(key, null);
+  attach(key, promise, delay = 100) {
+    // Only a settled failure schedules a retry. The entry also identifies
+    // this request if alignment or replay reuses the same chest key.
+    const entry = { anchor: null, retryAt: Infinity, delay };
+    this.anchors.set(key, entry);
     promise.then((a) => {
-      if (!a) return;
-      if (this.generation !== generation || !this.session || !this.game.w.retained(key)) {
-        safe(() => a.delete());
+      if (this.anchors.get(key) !== entry) {
+        safe(() => a?.delete());
         return;
       }
-      this.anchors.set(key, a);
+      if (a) entry.anchor = a;
+      else entry.retryAt = this.last + delay;
     });
   }
   trackAnchors(frame) {
@@ -241,15 +239,20 @@ export class Immersion {
     for (let i = 0; i < g.count; i++) {
       const key = g.w.item(i, 4);
       if (!g.active(key)) continue;
-      if (!this.anchors.has(key) && frame.createAnchor && window.XRRigidTransform) {
-        const [x, y, z, a] = [0, 1, 2, 3].map((j) => g.w.item(i, j));
+      const entry = this.anchors.get(key);
+      if ((!entry || this.last >= entry.retryAt) && frame.createAnchor && window.XRRigidTransform) {
+        const [x, y, z, a] = [0, 1, 2, 6].map((j) => g.w.item(i, j));
         const transform = new XRRigidTransform(
           { x, y, z },
           { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
         );
-        this.attach(key, requestAnchor(() => frame.createAnchor(transform, space)));
+        this.attach(
+          key,
+          requestAnchor(() => frame.createAnchor(transform, space)),
+          entry ? Math.min(400, entry.delay * 2) : 100,
+        );
       }
-      const anchor = this.anchors.get(key);
+      const anchor = entry?.anchor;
       const transform =
         anchor &&
         (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
@@ -354,7 +357,7 @@ export class Immersion {
       this.pendingProbes++;
       g.renderer.resetHealth();
       const reads = views.map((v) =>
-        g.renderer.draw({ ...v, blank: true, light: this.light, rays: 2 }),
+        g.renderer.draw({ ...v, blank: true, probing: true, light: this.light, rays: 2 }),
       );
       return Promise.all(reads).then((results) => {
         if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
