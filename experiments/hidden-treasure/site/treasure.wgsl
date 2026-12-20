@@ -1,0 +1,238 @@
+struct Object {
+  pose: vec4f,
+  state: vec4f, // key, opening seconds (-1 closed), tint, reserved
+}
+struct Frame {
+  projection: mat4x4f,
+  view: mat4x4f,
+  sensorProjection: mat4x4f,
+  sensorView: mat4x4f,
+  alignment: mat4x4f,
+  viewport: vec4f,
+  eye: vec4f, // w = rays
+  sun: vec4f, // w = raw depth scale, zero for preview or negotiated no-depth AR
+  energy: vec4f, // w = ambient estimate
+  hit: vec4f, // w = marker radius
+  objects: array<Object, 6>,
+}
+@group(0) @binding(0) var<uniform> f: Frame;
+@group(0) @binding(1) var sensor: texture_2d<f32>;
+@group(0) @binding(2) var<storage,read_write> health: array<u32,2>;
+
+fn depthAt(uv: vec2f) -> f32 {
+  let mapped = f.alignment * vec4f(uv,0,1);
+  let tex = mapped.xy / mapped.w;
+  if !all(tex >= vec2f(0)) || !all(tex < vec2f(1)) { return 0; }
+  let size = vec2i(textureDimensions(sensor));
+  let p = vec2i(tex * vec2f(size));
+  var nearest = 20.;
+  // Erode holes and background edges. Never average foreground with background.
+  for(var y = -1; y<=1; y++){
+    for(var x = -1; x<=1; x++){
+      let q = p + vec2i(x,y);
+      if any(q<vec2i(0)) || any(q>=size) {return 0;}
+      let d = f32(textureLoad(sensor,q,0).r)*f.sun.w;
+      if !(d>0.08 && d<12.) {return 0;}
+      nearest = min(nearest,d);
+    }
+  }
+  return nearest;
+}
+fn measurement(p:vec3f) -> vec2f {
+  let v = f.sensorView * vec4f(p,1);
+  let clip = f.sensorProjection*v;
+  if !(clip.w>0.) {return vec2f(0);}
+  let uv = clip.xy/clip.w * vec2f(0.5,-0.5) + 0.5;
+  if !all(uv>=vec2f(0)) || !all(uv<=vec2f(1)) {return vec2f(0);}
+  return vec2f(depthAt(uv),-v.z);
+}
+@compute @workgroup_size(1)
+fn inspect(){
+  if f.sun.w==0. {
+    health[0]=1u;
+    health[1]=u32(f.hit.w>0.);
+    return;
+  }
+  var n = 0u;
+  for(var i=0u; i<25u; i++){
+    let uv=(vec2f(f32(i%5u),f32(i/5u))+0.5)/5.;
+    if depthAt(uv)>0. {n++;}
+  }
+  health[0]=u32(n>=6u);
+  var supported = f.hit.w>0.;
+  if supported && f.sun.w>0. {
+    for(var j=0; j<9; j++){
+      let p = f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
+      let d=measurement(p);
+      if !(d.x>0. && abs(d.x-d.y)<0.065) {supported=false;}
+    }
+  }
+  health[1]=u32(supported);
+}
+fn rotate(v:vec2f,a:f32)->vec2f{
+  let c=cos(a);let s=sin(a);
+  return vec2f(c*v.x+s*v.y,c*v.y-s*v.x);
+}
+fn yaw(v:vec3f,a:f32)->vec3f{
+  let r=rotate(v.xz,a);return vec3f(r.x,v.y,r.y);
+}
+fn hinge(t:f32)->f32 {return smoothstep(0.,0.72,t)*1.88;}
+struct Surface{
+  @builtin(position) clip:vec4f,
+  @location(0) world:vec3f,
+  @location(1) normal:vec3f,
+  @location(2) local:vec3f,
+  @location(3) @interpolate(flat) material:u32,
+  @location(4) @interpolate(flat) index:u32,
+}
+fn vertex(p:vec3f,n:vec3f,m:u32,i:u32)->Surface{
+  let pose=select(f.objects[i].pose,vec4f(0),m>=6u && m<=9u);
+  let w=pose.xyz+yaw(p,pose.w);
+  return Surface(f.projection*f.view*vec4f(w,1),w,yaw(n,pose.w),p,m,i);
+}
+@vertex fn model(@location(0) pos:vec3f,@location(1) normal:vec3f,
+                 @location(2) data:vec2f,@builtin(instance_index) i:u32)->Surface{
+  var p=pos; var n=normal;
+  let t=f.objects[i].state.y;
+  if data.y==1.{
+    let pivot=vec2f(0.095,-0.07);
+    let q=rotate(p.yz-pivot,hinge(t))+pivot;
+    p=vec3f(p.x,q);
+    n=vec3f(n.x,rotate(n.yz,hinge(t)));
+  }else if data.y==2.{
+    p.y+=0.135*smoothstep(0.3,1.1,t);
+    p=yaw(p,t*3.); n=yaw(n,t*3.);
+  }else if data.y>=3.{
+    let k=data.y*2.4;
+    let u=clamp((t-0.29-fract(k)*0.45)*0.96,0.,1.);
+    p=p*sin(u*3.14159)+vec3f(sin(k)*u*0.15,0.082+u*(0.51-fract(k*3.)*0.14-0.29*u),cos(k)*u*0.13);
+    if u==0. || u==1. {p=vec3f(0);}
+  }
+  return vertex(p,n,u32(data.x),i);
+}
+@vertex fn plane(@builtin(vertex_index) k:u32,@builtin(instance_index) i:u32)->Surface{
+  let corners=array(vec2f(-1,-1),vec2f(1,-1),vec2f(1,1),vec2f(-1,-1),vec2f(1,1),vec2f(-1,1));
+  let q=corners[k]*select(0.39,f.hit.w,i==5u);
+  return vertex(vec3f(q.x,0.001,q.y),vec3f(0,1,0),select(10u,11u,i==5u),i);
+}
+
+// Slab intersection in coffer coordinates. Rotate rays into the moving lid.
+fn boxHit(o:vec3f,d:vec3f,h:vec3f)->bool{
+  let inv=1./select(d,vec3f(0.00001),abs(d)<vec3f(0.00001));
+  let a=(-h-o)*inv;let b=(h-o)*inv;
+  let lo=min(a,b);let hi=max(a,b);
+  return max(max(lo.x,lo.y),max(lo.z,0.0005)) < min(min(hi.x,hi.y),hi.z);
+}
+fn trace(o:vec3f,d:vec3f,t:f32)->bool{
+  if boxHit(o-vec3f(0,0.046,0),d,vec3f(0.109,0.044,0.069)){return true;}
+  let a= -hinge(t);
+  let q=rotate(o.yz-vec2f(0.095,-0.07),a)-vec2f(0.018,0.07);
+  return boxHit(vec3f(o.x,q),vec3f(d.x,rotate(d.yz,a)),vec3f(0.11,0.019,0.061));
+}
+fn shadow(p:vec3f,l:vec3f,t:f32)->f32{
+  let k=length(max(abs(p.xz)-vec2f(0.107,0.067),vec2f(0)));
+  var sum=0.;
+  if f.eye.w>0. {
+    for(var j=0.;j<f.eye.w;j+=1.){
+      let a=j*2.4;let r=0.24*sqrt((j+0.5)/f.eye.w);
+      let ray=normalize(l+vec3f(cos(a),0,sin(a))*r);
+      if trace(p,ray,t){sum+=0.54/f.eye.w;}
+    }
+  }
+  return (sum+0.36*exp(-k*49.))*(1.-smoothstep(0.15,0.26,k));
+}
+fn hash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(41.32,73.71)))*4531.71);}
+fn room(p:vec3f,n:vec3f,m:u32)->vec3f{
+  var albedo=vec3f(0.71,0.57,0.42);
+  let grain=hash(floor((p.xy+p.zz)*920.));
+  if m==6u{
+    let uv=vec2f(p.x+0.31*floor(p.z*6.),p.z*6.);
+    let seed=hash(floor(uv));
+    let seam=smoothstep(0.,0.009,min(fract(uv.y),fract(uv.x)*5.));
+    let wood=sin(uv.y*133.+sin(uv.x*9.+seed)*3.);
+    albedo=vec3f(0.52,0.26,0.105)*(0.72+seed*0.4+wood*0.046+grain*0.05)*mix(0.36,1.,seam);
+    let edge=length(max(abs(p.xz-vec2f(-0.98,0.61))-vec2f(0.9,0.37),vec2f(0)));
+    albedo*=1.-0.85*exp(-8.*edge);
+  }
+  if m==7u{albedo=vec3f(0.023,0.155,0.153)*(0.58+0.56*grain+0.21*n.y);}
+  if m==9u{albedo=vec3f(0.2,0.084,0.038);}
+  let w=p.x-0.52*p.z+0.85*p.y;
+  let light=smoothstep(-0.43,-0.32,w)*(1.-smoothstep(0.64,0.79,w))*(0.35+0.65*smoothstep(0.,0.036,abs(fract(w*2.3)-0.5)));
+  return albedo*(0.41+max(0.,dot(n,f.sun.xyz))*(0.33+light*1.24))*vec3f(1.,0.93,0.87);
+}
+fn env(d:vec3f)->vec3f{
+  let sky=mix(vec3f(0.39,0.22,0.1),vec3f(0.64,0.83,1.),smoothstep(-0.16,0.12,d.y));
+  let strip=smoothstep(0.72,0.81,abs(d.x))*(1.-smoothstep(0.29,0.32,abs(d.y-0.38)));
+  return sky*(0.2+0.76*abs(d.y))+vec3f(strip*2.8+6.*pow(max(0.,dot(d,f.sun.xyz)),64.));
+}
+fn surface(s:Surface,n:vec3f,v:vec3f)->vec3f{
+  let m=s.material;let o=f.objects[s.index];let p=s.local;
+  let l=f.sun.xyz;
+  let h=normalize(l+v);
+  let nl=max(0.,dot(n,l));let nv=max(0.01,dot(n,v));
+  let nh=max(0.,dot(n,h));let vh=max(0.,dot(v,h));
+  let r=reflect(-v,n);
+  if m==4u{return vec3f(6.,2.8,0.32);}
+  if m==5u{return vec3f(0.012,0.003,0.021);}
+  if m==2u || m==3u{
+    let tint=select(mix(vec3f(0.008,0.95,0.86),vec3f(0.07,0.43,1.),o.state.z),vec3f(0.96,0.12,0.28),m==3u);
+    let ray=refract(-v,n,0.61);
+    var glow=0.36;
+    if f.eye.w>0. && trace(p,yaw(ray,-o.pose.w),o.state.y){glow=1.25;}
+    // Shorter wavelengths bend further. Sample a stylized studio environment.
+    let red=refract(-v,n,0.62);
+    let blue=refract(-v,n,0.60);
+    let sky=vec3f(env(red).r,env(ray).g,env(blue).b);
+    let fire=pow(abs(sin(14.*vec3f(red.x,ray.x,blue.x)+6.*ray.z)),vec3f(4.));
+    return tint*(glow*(0.15+fire)+0.56*sky)+env(r)*(0.18+pow(1.-nv,4.));
+  }
+  let scroll=abs(sin(390.*p.x+2.*sin(290.*p.y))+cos(340.*p.y));
+  let engraving=1.-smoothstep(0.03,0.21,scroll);
+  let metal=m==0u;
+  let base=select(vec3f(0.011,0.023,0.096)+engraving*vec3f(0.045,0.03,0.007),
+                  vec3f(0.94,0.53,0.137)*(1.-engraving*0.39),metal);
+  let f0=select(vec3f(0.047),base,metal);
+  let rough=select(0.24,0.31,metal)+engraving*0.09;
+  let a2=pow(rough,4.);
+  let denom=nh*nh*(a2-1.)+1.;
+  let distribution=a2/(3.14159*denom*denom);
+  let visibility=0.5/max(0.001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+  let fresnel=f0+(1.-f0)*pow(1.-vh,5.);
+  let diffuse=select(base,vec3f(0.),metal);
+  var spec=env(r);
+  if f.eye.w>0. && trace(p+yaw(n,-o.pose.w)*0.002,yaw(r,-o.pose.w),o.state.y){spec=vec3f(0.37,0.18,0.054);}
+  return nl*f.energy.rgb*(diffuse*0.318+distribution*visibility*fresnel)+
+         f.energy.w*(diffuse*0.5+spec*(f0+(1.-f0)*pow(1.-nv,5.)));
+}
+struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
+@fragment fn shade(s:Surface)->Pixel{
+  if health[0]==0u {discard;}
+  let m=s.material;
+  if f.sun.w>0. {
+    let d=measurement(s.world);
+    let gap=d.x-d.y;
+    if !(d.x>0.) {discard;}
+    if m>=10u {
+      if gap < -0.023 || gap>0.065 {discard;}
+    }else if !(gap>0.008+0.004*d.y){discard;}
+  }
+  let o=f.objects[s.index];
+  if m==11u{
+    let r=length(s.local.xz)/f.hit.w;
+    if health[1]==0u || r>1. || (r<0.945 && r>0.06){discard;}
+    return Pixel(vec4f(0.38,1.,0.85,1.),0u);
+  }
+  if m==10u{
+    let a=shadow(s.local,yaw(f.sun.xyz,-o.pose.w),o.state.y);
+    if a<0.005{discard;}
+    return Pixel(vec4f(0.,0.,0.,a),0u);
+  }
+  let v=normalize(f.eye.xyz-s.world);
+  var n=normalize(s.normal);
+  if dot(n,v)<0.{n= -n;}
+  var c:vec3f;
+  if m>=6u {c=room(s.world,n,m);}else{c=surface(s,n,v);}
+  let mapped=clamp((c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14),vec3f(0),vec3f(1));
+  let selectable=m<6u && o.state.y<0. && distance(f.eye.xyz,o.pose.xyz)<=1.85;
+  return Pixel(vec4f(pow(mapped,vec3f(1./2.2)),1.),select(0u,u32(o.state.x),selectable));
+}

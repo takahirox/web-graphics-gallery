@@ -12,6 +12,8 @@ API, assets and controls.
 
 [![The Spatial Atelier, a furnished studio in window light](experiments/spatial-atelier/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/spatial-atelier/)
 
+[![The Hidden Treasure, an open jeweled coffer in the simulated parlor](experiments/hidden-treasure/site/preview.jpg)](https://takahirox.github.io/web-graphics-gallery/hidden-treasure/)
+
 ## Build and run
 
 Use Bash, Git, Python 3, Node.js 26.12.1 with npm, [rustup](https://rustup.rs/)
@@ -116,6 +118,20 @@ and [captures, XR fixtures and measurements](docs/spatial-atelier/README.md).
 After building, run `npm run test:atelier` or `npm run benchmark:atelier`.
 Both write to `evidence/atelier/`.
 
+## The Hidden Treasure
+
+[Open the local hunt](http://127.0.0.1:8080/web-graphics-gallery/hidden-treasure/).
+Hide one to five coffers and pass the phone. Immersive play requires WebGPU XR,
+hit testing, a touch overlay and alpha passthrough. Depth is automatic where
+available. Without it, furniture cannot conceal a chest or block selection. For a simulated
+room on any compatible WebGPU browser, choose **Play preview**. Drag to move,
+orbit to see around the sofa and center a nearby coffer to collect it.
+
+Read the [safe play and tracking guide](experiments/hidden-treasure/README.md)
+and [runtime evidence](docs/hidden-treasure/README.md). After building, run
+`npm run test:treasure` for Rust tests, touch play, XR fixtures and timings.
+The gallery CI runs this as part of `npm test` and retains `evidence/treasure/`.
+
 ## Add an experiment
 
 1. Give the experiment a unique directory under `experiments/`. Keep source
@@ -163,6 +179,7 @@ GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/browser
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/fluid.js
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/horizon.js
 GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/atelier.js
+GALLERY_URL=https://takahirox.github.io/web-graphics-gallery/ node tests/treasure.js
 ```
 
 Record the run URL, merged SHA, actual deployed URL, screenshots and results

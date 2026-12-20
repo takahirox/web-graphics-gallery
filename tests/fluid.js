@@ -411,7 +411,7 @@ async function interaction(mobile) {
   const tap = (locator) => (mobile ? locator.tap() : locator.click());
   await page.goto(url);
   await page.locator('a.experiment').nth(1).waitFor();
-  assert.equal(await page.locator('a.experiment').count(), 4);
+  assert.equal(await page.locator('a.experiment').count(), 5);
   const card = page.getByRole('link', { name: /The Fluid Laboratory/ });
   assert.ok(
     await card.locator('img').evaluate(async (img) => {
