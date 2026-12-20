@@ -120,7 +120,7 @@ fn visible(p:vec3f, surface:bool, tolerance:f32) -> bool {
   let size=textureDimensions(sensor);
   let q=vec2u(at*vec2f(size));
   let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
-  if bits==0u || bits==unknown || atomicLoad(&viewerDepth[size.x*size.y])==unknown {return false;}
+  if bits==0u || bits==unknown {return false;}
   return agrees(bitcast<f32>(~bits),-view.z,surface,tolerance);
 }
 @compute @workgroup_size(1)
@@ -129,6 +129,16 @@ fn inspect(){
     health[0]=1u;
     health[1]=u32(f.hit.w>0.);
     return;
+  }
+  // A frustum crossing the eye plane invalidates the entire view, even
+  // when the raw sensor probes miss the hole. Latch it before rendering.
+  if f.reproject!=0. {
+    let size=textureDimensions(sensor);
+    if atomicLoad(&viewerDepth[size.x*size.y])==unknown {
+      health[0]=0u;
+      health[1]=0u;
+      return;
+    }
   }
   var n = 0u;
   for(var i=0u; i<25u; i++){
