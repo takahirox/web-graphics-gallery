@@ -64,9 +64,12 @@ When the browser omits depth or exposes no usable format/API, this mode
 starts immediately. Otherwise, the projection layer stays blank during a
 bounded startup check. To lock in occlusion, one frame must pass the
 distributed depth checks in every view and cover the projected placement
-ray and all 25 pixels of the central picking aperture. These can differ
-with an asymmetric projection. Map both through the depth camera's own
-projection. Without a surface hit, probe the viewer's forward direction.
+ray, the nine chest support samples and all 25 pixels of the central picking
+aperture. These can differ with an asymmetric projection. Map each through
+the depth camera's own projection. Without a surface hit, probe the viewer's
+forward direction. Test the chest footprint at the 2.5 m placement limit,
+where it occupies the least screen space. This checks coverage without
+requiring a real surface at that distance.
 If no frame qualifies in three seconds of tracked frame time, the session
 proceeds without sampling depth. The decision holds until session end,
 including replay. Once depth is established, local gaps block affected

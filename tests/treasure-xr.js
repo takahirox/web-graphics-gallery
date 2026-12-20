@@ -469,9 +469,22 @@ export async function exerciseXR(page) {
     f.wall = false;
     await survey(points, true);
     check(g.phase === 'hide', 'survey');
+    // This crop covers the aim, picking aperture and landmark but clips the chest.
+    // After negotiation, even a prolonged crop must never bypass occlusion.
+    const croppedPlacement = { shift: 0.47, elevation: 1.4, distance: 1.6, depth: 'floor' };
+    f.focus = points[0];
+    Object.assign(f, croppedPlacement);
+    await step(115);
+    await dark();
+    check(
+      g.xr.depthMode === 'enabled' && g.ready && !g.target && document.getElementById('action').disabled,
+      'clipped placement after depth negotiation',
+    );
+    f.shift = 0;
+    await step(9);
+    check(g.target && (await f.read()).sum > 0, 'restored placement coverage');
     // At this grazing angle the nearest depth in the 3×3 filter is
     // foreground relative to the hit. No reticle survives clipping.
-    f.focus = points[0];
     for (const blocked of [false, true]) {
       f.blocked = blocked;
       f.elevation = blocked ? 0.83 : 0.5;
@@ -1122,6 +1135,7 @@ export async function exerciseXR(page) {
       'stripes',
       'patch',
       'shift',
+      'footprint',
       ...Object.keys(holes),
     ]) {
       f.unsupported = reason === 'unsupported';
@@ -1135,6 +1149,7 @@ export async function exerciseXR(page) {
       f.patch = reason === 'veto' ? 5 : reason === 'patch' ? 60 : holes[reason];
       f.shift = reason === 'shift' ? 0.52 : 0;
       f.depth = holes[reason] || ['patch', 'shift'].includes(reason) ? 'floor' : reason;
+      if (reason === 'footprint') Object.assign(f, croppedPlacement);
       f.focus = points[0];
       const before = f.depthReads;
       f.noHit = reason === 'sensorAim';
@@ -1146,7 +1161,7 @@ export async function exerciseXR(page) {
       } else {
         await step(20);
         check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate ' + reason);
-        await step(90);
+        await step(95);
       }
       check(
         g.xr.depthMode === 'off' &&
@@ -1161,6 +1176,8 @@ export async function exerciseXR(page) {
       await survey(points, f.unsupported);
       const beforePlacement = f.rebuilds;
       await confirm(points[0], f.unsupported);
+      check(g.count === 1, 'no-depth placement ' + reason);
+      f.elevation = f.distance = undefined;
       if (f.rejectAnchors) await referenceFallback(beforePlacement);
       await click();
       await step(2);

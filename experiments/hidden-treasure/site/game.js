@@ -1,4 +1,4 @@
-import { distance, Immersion } from './xr.js';
+import { distance, Immersion, placementRadius } from './xr.js';
 export const phases = ['survey', 'hide', 'pass', 'seek', 'open', 'done'];
 export class Game {
   constructor(w, renderer, update) {
@@ -164,7 +164,7 @@ export class Game {
     frames.push(frame);
     if (frames.reduce((ms, f) => ms + f.dt, 0) > 250) this.interrupt();
     const objects = this.objects();
-    const marker = this.ready && hit && [...hit.p, this.surveying ? 0.042 : 0.139];
+    const marker = this.ready && hit && [...hit.p, this.surveying ? 0.042 : placementRadius];
     const reads = views.map((v) =>
       this.renderer.draw({ ...v, objects, light, rays, hit: marker, blank: !this.ready }),
     );

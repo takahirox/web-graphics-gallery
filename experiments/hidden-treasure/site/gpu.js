@@ -255,9 +255,9 @@ export class Renderer {
     const list = blank ? [] : objects;
     for (const [i, item] of list.entries()) u.set(item, 100 + i * 8);
     const marker = hit && !blank;
+    if (hit) u.set(hit, 96);
     if (marker) {
       passDesc.occlusionQuerySet = this.reticle;
-      u.set(hit, 96);
       u.set(hit.slice(0, 3), 140);
     }
     d.queue.writeBuffer(this.uniform, 0, u);
