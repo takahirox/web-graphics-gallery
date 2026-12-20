@@ -122,8 +122,46 @@ async function play() {
   await tap();
   await p.waitForFunction(() => g.count === 2);
   await tap('cycle');
+  // Leave a real hiding draw on the canvas while its readback blocks the
+  // preview loop. Move the chest away from the center of the handoff dialog.
+  for (let i = 0; i < 4; i++) await p.keyboard.press('ArrowRight');
+  await p.evaluate(() => {
+    const draw = g.renderer.draw;
+    g.renderer.draw = async function (args) {
+      const result = await draw.call(this, args);
+      await new Promise((release) => {
+        if (args.objects.length) window.finishHide = release;
+        else {
+          this.draw = draw;
+          window.finishPass = release;
+        }
+      });
+      return result;
+    };
+  });
+  await p.waitForFunction(() => !!window.finishHide);
   await tap();
   await stage('pass');
+  const cover = p.locator('main');
+  const opaque = () =>
+    cover.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return (
+        style.backgroundColor.startsWith('rgb(') &&
+        style.opacity === '1' &&
+        style.visibility === 'visible'
+      );
+    });
+  assert.deepEqual(await cover.boundingBox(), { x: 0, y: 0, ...p.viewportSize() });
+  assert.ok(await opaque(), 'last hiding frame exposed during preview handoff');
+  await shot('handoff-pending');
+  await p.evaluate(() => window.finishHide());
+  await p.waitForFunction(() => !!window.finishPass);
+  assert.ok(await opaque(), 'late hiding readback removed the cover');
+  await p.evaluate(() => window.finishPass());
+  await p.waitForFunction(
+    () => getComputedStyle(document.querySelector('main')).backgroundColor === 'rgba(0, 0, 0, 0)',
+  );
   await shot('handoff');
   assert.ok(await p.isHidden('#tools'));
   assert.equal(await p.evaluate(() => g.objects().length), 0);

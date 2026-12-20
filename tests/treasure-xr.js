@@ -527,6 +527,47 @@ export async function exerciseXR(page) {
         rect.bottom >= innerHeight
       );
     }
+    async function retainedLoss(reset) {
+      const time = w.status(6);
+      const found = w.status(5);
+      const id = g.id;
+      const chest = await f.read();
+      check(id && chest.sum > 0 && !covered(), 'visible chest before tracking loss');
+      f.retainProjection = true;
+      if (reset) {
+        f.reset(reset, false);
+        check(g.manual && covered(), 'unknown reset exposed the previous projection');
+      }
+      f.nullPose = true;
+      for (let i = 0; i < 3; i++) {
+        await step();
+        check((await f.read()).sum === chest.sum, 'fixture lost retained chest');
+        check(!g.ready && !g.id && covered() && w.status(6) === time, 'exposed during pose loss');
+      }
+      g.action();
+      check(!g.pending && w.status(5) === found, 'collection during pose loss');
+      f.nullPose = false;
+      const held = holdReads();
+      const blank = step();
+      held.restore();
+      check(covered(), 'cover lifted before replacement readback');
+      held.reads[0]();
+      await blank;
+      // The fifth stable frame completes the window but was drawn while paused.
+      for (let i = 1; i <= 5; i++) {
+        if (i > 1) await step();
+        await dark();
+        check(!g.id && w.status(6) === time && (i === 5 || !g.ready), 'early pose recovery');
+      }
+      for (let i = 0; i < 4; i++) {
+        await step();
+        if (reset) await dark();
+      }
+      f.retainProjection = false;
+      check(g.ready && !covered(), 'safe view still covered');
+      if (reset) check(g.manual && !g.id && w.status(6) === time, 'play during alignment');
+      else check(g.id === id && w.status(6) > time, 'resume after pose loss');
+    }
     f.retainProjection = true;
     const hideReads = holdReads();
     const lastHide = step();
@@ -775,7 +816,8 @@ export async function exerciseXR(page) {
       await step(4);
       check(g.ready && g.id === 2 && w.status(6) > time, 'resume ' + key);
     }
-    for (const key of ['nullPose', 'emulated', 'lostAnchor']) await interrupt(key, true);
+    await retainedLoss();
+    for (const key of ['emulated', 'lostAnchor']) await interrupt(key, true);
     async function rollAndCadence() {
       const time = w.status(6),
         found = w.status(5),
@@ -929,7 +971,7 @@ export async function exerciseXR(page) {
     const pending = step();
     f.visibility(false);
     await pending;
-    check(w.status(5) === 1 && !g.pending, 'stale GPU read');
+    check(w.status(5) === 1 && !g.pending && covered(), 'stale GPU read');
     f.visibility(true);
     await step(8);
     f.visibility(false);
@@ -950,9 +992,7 @@ export async function exerciseXR(page) {
       'inverse reset without double applying anchors',
     );
     const next = [-1, 0.3, 0.7, -1.2];
-    f.reset(next, false);
-    await step(9);
-    await dark();
+    await retainedLoss(next);
     check(g.manual && !g.objects().length && f.anchors.size === 0, 'unknown reset');
     f.depth = 'floor';
     f.focus = points[0];
@@ -1156,6 +1196,7 @@ export async function exerciseXR(page) {
     );
     f.rejectAnchors = true;
     await click('repair');
+    check(g.manual && covered(), 'manual alignment exposed hiding frame');
     await survey();
     await waitForPose('rejected reconstruction after alignment', 10);
     f.rejectAnchors = false;
@@ -1284,21 +1325,10 @@ export async function exerciseXR(page) {
         await rollAndCadence();
         await viewerJitter();
       }
-      const paused = w.status(6);
-      f.nullPose = true;
-      await step(2);
-      await dark();
-      f.nullPose = false;
-      await step(4);
-      await dark();
-      check(!g.ready && w.status(6) === paused, 'tracking gate without depth');
-      await step(5);
-      check(g.id === 1 && w.status(6) > paused, 'resume without depth');
-      f.reset(next, false);
+      await retainedLoss();
       // With no public hit there should be no landmark reticle either.
       f.noHit = true;
-      await step(9);
-      await dark();
+      await retainedLoss(next);
       check(g.manual && !g.objects().length, 'manual recovery without depth');
       f.noHit = false;
       const beforeRepair = f.rebuilds;
