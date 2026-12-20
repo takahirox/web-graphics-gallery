@@ -53,14 +53,21 @@
       "right": 0,
       "sum": 0
     },
+    "displacedPartial": {
+      "left": 0,
+      "right": 1015,
+      "sum": 95158
+    },
     "error": 0.0019058054807957758,
     "withoutDepth": [
       "unsupported",
       "ungranted",
       "missing",
-      "invalid"
+      "invalid",
+      "veto",
+      "stripes"
     ],
-    "ends": 10,
-    "deletes": 3
+    "ends": 14,
+    "deletes": 8
   }
 }

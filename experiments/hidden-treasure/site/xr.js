@@ -264,6 +264,7 @@ export class Immersion {
     this.useAnchors ??= !!frame.createAnchor;
     if (
       this.depthMode === 'probing' &&
+      this.probeMs === 0 &&
       this.usage === 'cpu-optimized' &&
       !frame.getDepthInformation
     )
@@ -338,16 +339,28 @@ export class Immersion {
     // pauses play, even if it lasts longer than this startup budget.
     if (this.depthMode === 'probing') {
       const epoch = g.epoch;
+      if (this.probeEpoch !== epoch) {
+        this.probeEpoch = epoch;
+        this.pendingProbes = 0;
+      }
+      // A missing frame resolves immediately and can overtake a usable GPU
+      // readback. Close the window at the deadline, then drain only those
+      // probes already submitted for this epoch before declaring failure.
+      if (this.probeMs >= 3000 && this.pendingProbes) {
+        for (const v of views) g.renderer.draw({ ...v, depth: null });
+        return;
+      }
       this.probeMs += dt;
-      const elapsed = this.probeMs;
+      this.pendingProbes++;
       g.renderer.resetHealth();
       const reads = views.map((v) =>
         g.renderer.draw({ ...v, blank: true, light: this.light, rays: 2 }),
       );
       return Promise.all(reads).then((results) => {
         if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
+        this.pendingProbes--;
         if (results.every((r) => r.healthy)) this.depthMode = 'enabled';
-        else if (elapsed >= 3000) this.depthMode = 'off';
+        else if (this.probeMs >= 3000 && !this.pendingProbes) this.depthMode = 'off';
         g.update();
       });
     }
