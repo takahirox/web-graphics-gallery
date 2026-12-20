@@ -214,8 +214,13 @@ export class Game {
       this.update();
       return;
     }
+    const sameSurface = (f) => f.supported && f.hit && distance(hit.p, f.hit.p) < 0.035;
+    // A newer completed observation can also veto a landmark or placement.
+    // Do not wait for unfinished reads beyond the tap's validation window.
     const next =
-      hit && batch.every((f) => f.supported && f.hit && distance(hit.p, f.hit.p) < 0.035)
+      hit &&
+      batch.every(sameSurface) &&
+      (!intent?.p || this.frames.every((f) => f.id === undefined || sameSurface(f)))
         ? { p: hit.p }
         : null;
     this.target = next && this.lastHit && distance(next.p, this.lastHit.p) < 0.035 ? next : null;

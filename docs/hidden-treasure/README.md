@@ -43,17 +43,31 @@ pixel counts.
 | AC6 | Fixed-view ray comparison below. The partial view clips at the upholstery edge. Highlights change on the jewel and the projected shadow follows the virtual light. The 1.9 s reveal emits a finite burst. Low sample counts can show stepped shadow edges. Synthetic interval sequences drove the adaptive budget down to 2 and back up to 12. |
 | AC7 | Covered missing WebGPU, unavailable binding, permission denial, missing required hit tests, unavailable optional anchors, depth and light probe, and at least 44 px targets on exercised XR buttons. Preview checks cover control size and overlap from 320 × 640 through 1200 × 760, including landscape. Physical-device limits are recorded below. |
 
-### AR coverage without depth
+### Depth availability and delayed confirmations
 
-The XR harness tests four cases independently. One reports no supported
-depth usage, one omits the grant, and two negotiate depth but return either
-null information or all-zero samples throughout the three-second probe.
-Each uses an XR projection layer, marks three points, places a chest, passes
-the phone, recovers from a missing pose and an unknown reset, collects
-against a synthetic foreground blocker and replays. The test checks the
-setup warning and verifies that sensor reads stop once this mode is chosen.
-In a separate depth-enabled session, removing depth for 110 frames (3.3 s)
-must keep the layer clear and the clock frozen without changing modes.
+The XR harness exercised six startup cases that selected no-depth AR.
+Two lacked supported depth usage or a grant. Four supplied unusable data
+for the three-second probe. These covered missing frames, all-zero samples,
+an invalid patch projecting across the eye plane and invalid columns 0, 60
+and 120 with a 5 cm horizontal sensor offset. The three columns left most
+raw samples valid but their projected uncertainty covered the viewer.
+In all six cases the harness used an XR projection layer, marked three
+points, placed a chest, switched players, recovered from a missing pose and
+an unknown reset, collected against a synthetic foreground blocker and
+replayed. It verified the setup warning and that sensor reads stopped.
+
+In an established hunt, both projection failures paused the clock for
+12 frames, canceled a pending collection and kept the layer clear through
+four fresh frames. By eight fresh frames the chest was selectable again.
+Removing depth for 110 frames (3.3 s) also preserved depth-enabled mode.
+
+After 99 missing frames at 30 ms intervals, the harness delayed one healthy
+GPU result until missing frames crossed the startup deadline. The session
+enabled depth on receipt, stayed paused during loss and allowed surveying
+once depth stabilized. For placement, initial calibration and manual recovery,
+the harness delivered three results in order 1, 3, 2. An invalid depth patch,
+a missing hit or a 6 cm shift on frame 3 canceled the tap in each case.
+Chest, landmark and live anchor counts stayed unchanged until confirmation.
 
 ## Ray comparison and cost
 

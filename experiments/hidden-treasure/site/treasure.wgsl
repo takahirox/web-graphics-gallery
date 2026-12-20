@@ -100,6 +100,13 @@ fn depthAt(uv: vec2f) -> f32 {
   }
   return nearest;
 }
+fn viewerDepthAt(uv:vec2f) -> f32 {
+  let size=textureDimensions(sensor);
+  let q=vec2u(uv*vec2f(size));
+  let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
+  if bits==0u || bits==unknown {return 0.;}
+  return bitcast<f32>(~bits);
+}
 fn agrees(real:f32, expected:f32, surface:bool, tolerance:f32) -> bool {
   let gap=real-expected;
   if surface {return real>0. && gap>=-tolerance && gap<=0.065;}
@@ -117,11 +124,7 @@ fn visible(p:vec3f, surface:bool, tolerance:f32) -> bool {
   let screen=f.projection*view;
   let at=screen.xy/screen.w*vec2f(0.5,-0.5)+0.5;
   if !(screen.w>0.) || !all(at>=vec2f(0)) || !all(at<vec2f(1)) {return false;}
-  let size=textureDimensions(sensor);
-  let q=vec2u(at*vec2f(size));
-  let bits=atomicLoad(&viewerDepth[q.y*size.x+q.x]);
-  if bits==0u || bits==unknown {return false;}
-  return agrees(bitcast<f32>(~bits),-view.z,surface,tolerance);
+  return agrees(viewerDepthAt(at),-view.z,surface,tolerance);
 }
 @compute @workgroup_size(1)
 fn inspect(){
@@ -143,7 +146,9 @@ fn inspect(){
   var n = 0u;
   for(var i=0u; i<25u; i++){
     let uv=(vec2f(f32(i%5u),f32(i/5u))+0.5)/5.;
-    if depthAt(uv)>0. {n++;}
+    // Finite uncertainty footprints can cover the viewer even when most
+    // sensor texels are valid. Count only probes with usable coverage in both.
+    if depthAt(uv)>0. && (f.reproject==0. || viewerDepthAt(uv)>0.) {n++;}
   }
   // Keep failures across submissions, even when the CPU hasn't mapped the
   // first failed read yet. Only a new probe or recovery can clear the latch.

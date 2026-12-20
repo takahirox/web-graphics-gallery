@@ -232,6 +232,7 @@ export function installXR() {
             : 3.2;
           if (f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64))) d = 0.42;
           if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
+          if (f.depth === 'stripes' && k % 60 === 0) d = 0;
           if (f.patch != null && k >= f.patch && k < f.patch + 8 && j >= 48 && j < 56) d = 0;
           data[j * width + k] = integer ? Math.round(d * 1000) : d;
         }
@@ -405,10 +406,45 @@ export async function exerciseXR(page) {
       [1.8, 0, 0],
       [0.65, 0, 1],
     ];
+    async function rejectStaleHit() {
+      const start = f.focus;
+      const marks = w.status(3),
+        chests = g.count,
+        anchors = f.anchors.size;
+      for (const failure of ['patch', 'missing', 'moved']) {
+        await click();
+        const { reads, restore } = holdReads();
+        const first = step();
+        const second = step();
+        reads[0]();
+        await first;
+        check(g.pending?.p && g.frames[0].batchSize === 2, 'waiting for surface confirmation');
+        f.patch = failure === 'patch' ? 60 : undefined;
+        f.noHit = failure === 'missing';
+        if (failure === 'moved') f.focus = [start[0] + 0.06, start[1], start[2]];
+        const third = step();
+        restore();
+        reads[2]();
+        await third;
+        check(g.frames[2].supported === (failure === 'moved'), 'surface fixture ' + failure);
+        reads[1]();
+        await second;
+        check(g.ready && !g.pending && !g.target, 'stale surface accepted ' + failure);
+        f.focus = start;
+        f.patch = undefined;
+        f.noHit = false;
+        await step(2);
+        check(
+          g.target && w.status(3) === marks && g.count === chests && f.anchors.size === anchors,
+          'changed marks, chests or anchors without a fresh tap ' + failure,
+        );
+      }
+    }
     async function confirm(p, delayed = false) {
       f.focus = p;
       await step(9);
       if (delayed) {
+        if (g.xr.depthMode === 'enabled') await rejectStaleHit();
         if (g.surveying) await delayedTap('mark A', () => w.status(3) === 1);
         else await delayedTap('place', () => g.count === 1);
         return;
@@ -720,30 +756,37 @@ export async function exerciseXR(page) {
     }
     await viewerJitter();
     for (const value of ['missing', 'invalid']) await interrupt('depth', value, 'far');
-    // An off-center hole spans the eye plane of a displaced sensor. Raw
-    // probes remain healthy, but reprojection vetoes the whole view.
-    const beforeVeto = w.status(6);
-    await click();
-    f.behind = 0.1;
-    f.patch = 5;
-    await step(12);
-    await dark();
-    check(
-      g.xr.depthMode === 'enabled' &&
-        !g.ready &&
-        !g.pending &&
-        !g.id &&
-        w.status(5) === 1 &&
-        w.status(6) === beforeVeto,
-      'global veto must pause the hunt',
-    );
-    f.patch = undefined;
-    await step(4);
-    await dark();
-    check(!g.ready && w.status(6) === beforeVeto, 'early recovery after global veto');
-    await step(4);
-    check(g.ready && g.id === 2 && w.status(6) > beforeVeto, 'fresh reprojected depth');
-    f.behind = 0;
+    // Raw probes miss both the unbounded hole and the three narrow columns
+    // whose finite uncertainty footprints together cover the entire viewer.
+    for (const depth of ['veto', 'stripes']) {
+      const frozen = w.status(6);
+      await click();
+      f.depth = depth;
+      f.behind = depth === 'veto' ? 0.1 : 0;
+      f.patch = depth === 'veto' ? 5 : undefined;
+      f.offset = depth === 'stripes' ? 0.05 : 0;
+      await step(12);
+      await dark();
+      check(
+        g.xr.depthMode === 'enabled' &&
+          !g.ready &&
+          !g.pending &&
+          !g.id &&
+          w.status(5) === 1 &&
+          w.status(6) === frozen,
+        'unusable projection must pause the hunt ' + depth,
+      );
+      f.depth = 'far';
+      f.patch = undefined;
+      for (let i = 0; i < 4; i++) {
+        await step();
+        await dark();
+        check(!g.ready && w.status(6) === frozen, 'early recovery after ' + depth);
+      }
+      await step(4);
+      check(g.ready && g.id === 2 && w.status(6) > frozen, 'fresh depth after ' + depth);
+      f.behind = f.offset = 0;
+    }
     f.depth = 'missing';
     const frozen = w.status(6);
     await step(110);
@@ -811,6 +854,10 @@ export async function exerciseXR(page) {
     await step(9);
     await dark();
     check(g.manual && !g.objects().length && f.anchors.size === 0, 'unknown reset');
+    f.depth = 'floor';
+    f.focus = points[0];
+    await step(9);
+    await rejectStaleHit();
     await survey([points[1], points[0], points[2]]);
     check(g.manual && g.notice.includes('fit'), 'wrong order');
     await confirm(points[0]);
@@ -983,10 +1030,11 @@ export async function exerciseXR(page) {
     await f.session.end();
     f.noAnchors = true;
     f.origin = [0, 0, 0, 0];
-    for (const reason of ['unsupported', 'ungranted', 'missing', 'invalid', 'veto']) {
+    for (const reason of ['unsupported', 'ungranted', 'missing', 'invalid', 'veto', 'stripes']) {
       f.unsupported = reason === 'unsupported';
       f.ungranted = reason === 'ungranted';
       f.behind = reason === 'veto' ? 0.1 : 0;
+      f.offset = reason === 'stripes' ? 0.05 : 0;
       f.patch = reason === 'veto' ? 5 : undefined;
       f.depth = reason;
       f.focus = points[0];
@@ -1008,6 +1056,7 @@ export async function exerciseXR(page) {
         'no-depth explanation ' + reason,
       );
       const reads = f.depthReads;
+      f.offset = 0;
       f.behind = 0;
       f.patch = undefined;
       await survey(points, f.unsupported);
@@ -1067,6 +1116,30 @@ export async function exerciseXR(page) {
       f.origin = [0, 0, 0, 0];
     }
     f.ungranted = f.unsupported = false;
+    f.depth = 'missing';
+    await begin();
+    await step(99);
+    check(g.xr.depthMode === 'probing', 'early probe timeout');
+    const delayed = holdReads();
+    f.depth = 'far';
+    const healthy = step();
+    delayed.restore();
+    f.depth = 'missing';
+    await step(3);
+    await dark();
+    check(g.xr.depthMode === 'probing' && !g.ready, 'deadline overtook a pending probe');
+    delayed.reads[0]();
+    await healthy;
+    await step(8);
+    await dark();
+    check(g.xr.depthMode === 'enabled' && !g.ready, 'loss after delayed success');
+    f.depth = 'floor';
+    await step(9);
+    check(g.ready && g.target, 'survey after delayed success');
+    f.depth = 'missing';
+    await step();
+    check(!g.ready && !g.target && g.xr.depthMode === 'enabled', 'loss during survey');
+    await f.session.end();
     for (const format of ['unsigned-short', 'luminance-alpha', 'float32']) {
       f.format = format;
       f.gpu = format === 'float32';
@@ -1090,7 +1163,7 @@ export async function exerciseXR(page) {
     g.device.destroy();
     await g.device.lost;
     await new Promise(requestAnimationFrame);
-    check(g.lost && !g.xr.session && f.cancels === 11, 'device loss');
+    check(g.lost && !g.xr.session && f.cancels === 13, 'device loss');
     return {
       full,
       partial,
