@@ -164,10 +164,10 @@ viewport and depth attachment. Submit before writing the next view's uniforms.
 [Depth sensing](https://immersive-web.github.io/depth-sensing/) requests
 browser alignment as in the [occlusion sample](https://immersive-web.github.io/webxr-samples/webgpu/depth-sensing.html).
 Prefer GPU r32float or r16uint. CPU float32 and little-endian unsigned-short
-or luminance-alpha pairs upload without resampling. Use only current frame
-data. Reject a timestamp skew over 80 ms when supplied. Standard depth
+or luminance-alpha pairs upload without resampling. Reject a timestamp skew
+over 80 ms when supplied. Standard depth
 information has no independent sensor timestamp, so the browser controls
-capture freshness. Never retain depth for the next frame.
+capture freshness. XR textures and views stay within their frame.
 
 [WGSL](site/treasure.wgsl) projects each interpolated world position through
 the depth view and projection if supplied, otherwise the aligned camera.
@@ -185,6 +185,14 @@ must be entirely valid (0.08–12 m). The nearest sample wins. Geometry,
 gems and particles need 8 mm plus 0.4% of depth in clearance. This erodes
 silhouette edges and can hide thin slivers or the bottom of the chest.
 Shadows and reticles require surface agreement within −23 to +65 mm.
+
+Blockers and invalid samples hide affected fragments immediately. To reveal
+a treasure, particle or shadow, the same world point must also pass the
+preceding frame's tests for that eye. The GPU keeps one frame of filtered
+sensor and viewer depth limits with their projection transforms. These can
+only veto a reveal. Tracking interruptions and reference changes invalidate
+the history. The placement reticle uses current depth.
+
 A concurrent integer attachment stores the ID of the nearest surviving
 collectible fragment. Read a 5×5 aperture at the viewport center. All
 pixels and views must agree over two checks and again after the tap.

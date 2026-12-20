@@ -295,7 +295,8 @@ export class Immersion {
       !frame.getDepthInformation
     )
       this.depthMode = 'off';
-    const dt = this.last === null ? 16 : time - this.last;
+    const previousTime = this.last;
+    const dt = previousTime === null ? 16 : time - previousTime;
     this.last = time;
     const viewer = s.visibilityState === 'visible' && safe(() => frame.getViewerPose(space));
     const devicePose = pose(viewer);
@@ -318,7 +319,7 @@ export class Immersion {
       else good = withinMotion(this.settling.pose, current, 0.05, Math.cos(Math.PI / 30));
     }
     const draining = this.depthMode === 'probing' && this.probeMs >= probeWindowMs;
-    const views = viewer.views.map((v) => {
+    const views = viewer.views.map((v, index) => {
       const sub = binding.getViewSubImage(this.layer, v),
         descriptor = sub.getViewDescriptor();
       const camera = {
@@ -346,6 +347,9 @@ export class Immersion {
         good = false;
       return {
         camera,
+        eyeKey: v.eye ?? index,
+        time,
+        previousTime,
         noDepth,
         depth,
         format: this.format,

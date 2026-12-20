@@ -39,6 +39,7 @@ export class Game {
     this.frames = [];
   }
   interrupt() {
+    this.renderer.resetVisibility();
     this.w.pause();
     this.invalidate();
     this.update();
@@ -85,6 +86,7 @@ export class Game {
     this.update();
   }
   repair() {
+    this.renderer.resetVisibility();
     this.xr.release();
     this.w.reset_space(false, 0, 0, 0, 0);
     this.invalidate();
@@ -234,6 +236,7 @@ export class Game {
             this.notice = 'Marks did not fit. Retry A, B, C with unequal spacing.';
           if (repair && !this.manual) {
             // Later submissions still describe the old landmark frame.
+            this.renderer.resetVisibility();
             this.invalidate();
           }
           this.target = this.lastHit = null;
