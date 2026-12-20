@@ -31,6 +31,14 @@ const experiments = [
     preview: 'preview.jpg',
     techniques: ['Rust', 'WebGPU', 'WebXR'],
   },
+  {
+    path: 'hidden-treasure/',
+    title: 'The Hidden Treasure',
+    description:
+      'Hide jeweled coffers in your room and pass the phone, or hunt around a velvet sofa in the simulated parlor.',
+    preview: 'preview.jpg',
+    techniques: ['Rust', 'WebGPU', 'WebXR'],
+  },
 ];
 
 for (const [i, experiment] of experiments.entries()) {

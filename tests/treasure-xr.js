@@ -1,0 +1,652 @@
+// Fake only WebXR. Drive production DOM, WASM, WGSL, projection array slices
+// and asynchronous attachment readbacks on Playwright's WebGPU device.
+export function installXR() {
+  const f = (window.fixture = {
+    calls: 0,
+    depthReads: 0,
+    ends: 0,
+    deletes: 0,
+    cancels: 0,
+    anchors: new Set(),
+    now: 0,
+    focus: [0, 0, 0],
+    origin: [0, 0, 0, 0],
+    depth: 'floor',
+  });
+  const gpu = navigator.gpu,
+    request = gpu.requestAdapter.bind(gpu);
+  Object.defineProperty(gpu, 'requestAdapter', {
+    value: (options) => {
+      f.compatible = options?.xrCompatible;
+      return request();
+    },
+  });
+  const identity = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const local = ([x, y, z]) => {
+    const [a, b, c, r] = f.origin;
+    return [a + x * Math.cos(r) + z * Math.sin(r), b + y, c - x * Math.sin(r) + z * Math.cos(r)];
+  };
+  function transform(p, yaw = f.origin[3], el = 0) {
+    const [x, y, z] = p,
+      c = Math.cos(yaw),
+      s = Math.sin(yaw),
+      g = Math.cos(el),
+      h = Math.sin(el);
+    const m = [c, 0, -s, 0, -s * h, g, -c * h, 0, s * g, h, c * g, 0, x, y, z, 1];
+    const inv = identity();
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) inv[i * 4 + j] = m[j * 4 + i];
+      inv[12 + i] = -(x * m[4 * i] + y * m[4 * i + 1] + z * m[4 * i + 2]);
+    }
+    return { position: { x, y, z }, matrix: m, inverse: { matrix: inv } };
+  }
+  class Session extends EventTarget {
+    visibilityState = 'visible';
+    environmentBlendMode = 'alpha-blend';
+    domOverlayState = { type: 'screen' };
+    depthUsage = f.gpu ? 'gpu-optimized' : 'cpu-optimized';
+    depthDataFormat = f.format || 'float32';
+    requestReferenceSpace(name) {
+      const v = new EventTarget();
+      if (name === 'local') f.space = v;
+      return v;
+    }
+    requestHitTestSource() {
+      return {
+        cancel() {
+          f.cancels++;
+        },
+      };
+    }
+    updateRenderState({ layers }) {
+      f.layer = layers[0];
+    }
+    requestAnimationFrame(cb) {
+      f.cb = cb;
+    }
+    async end() {
+      f.ends++;
+      this.dispatchEvent(new Event('end'));
+      f.cb = null;
+      f.color?.destroy();
+      f.z?.destroy();
+      f.texture?.destroy();
+      f.texture = null;
+    }
+  }
+  Object.defineProperty(navigator, 'xr', {
+    value: {
+      isSessionSupported: async (m) => m === 'immersive-ar',
+      async requestSession(mode, options) {
+        f.calls++;
+        f.mode = mode;
+        f.options = options;
+        if (f.deny) throw new DOMException('denied', 'NotAllowedError');
+        const s = (f.session = new Session());
+        s.enabledFeatures = options.requiredFeatures.filter((x) => !f.missing || x !== 'hit-test');
+        if (!f.ungranted) s.enabledFeatures.push('depth-sensing');
+        if (f.unsupported) s.depthUsage = undefined;
+        if (!f.noAnchors) s.enabledFeatures.push('anchors');
+        return s;
+      },
+    },
+  });
+  const descriptor = () => ({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 });
+  window.XRGPUBinding = class {
+    constructor(s, d) {
+      if (s !== f.session) throw Error('Wrong session');
+      f.device = d;
+    }
+    getPreferredColorFormat() {
+      return 'rgba8unorm';
+    }
+    createProjectionLayer({ colorFormat, depthStencilFormat }) {
+      const texture = (format) =>
+        f.device.createTexture({
+          size: [320, 256, 2],
+          format,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+      f.color = texture(colorFormat);
+      f.z = texture(depthStencilFormat);
+      return {};
+    }
+    getViewSubImage(layer) {
+      if (layer !== f.layer || !layer.blendTextureSourceAlpha) throw Error('Invalid layer');
+      return {
+        viewport: { x: 24, y: 20, width: 256, height: 208 },
+        colorTexture: f.color,
+        depthStencilTexture: f.z,
+        getViewDescriptor: descriptor,
+      };
+    }
+    getDepthInformation() {
+      f.depthReads++;
+      return f.sensor;
+    }
+  };
+  Object.defineProperty(window, 'XRRigidTransform', {
+    value: class {
+      constructor(position, orientation) {
+        Object.assign(this, { position, orientation });
+      }
+    },
+  });
+  const frame = {
+    async createAnchor({ position, orientation }, space) {
+      if (space !== f.space || f.noAnchors) throw Error('Cannot rebuild');
+      const a = {
+        anchorSpace: {
+          fixed: transform(
+            [position.x, position.y, position.z],
+            2 * Math.atan2(orientation.y, orientation.w),
+          ),
+        },
+        delete() {
+          if (f.anchors.delete(a)) f.deletes++;
+        },
+      };
+      f.anchors.add(a);
+      return a;
+    },
+    getViewerPose(space) {
+      if (space !== f.space) throw Error('Space changed');
+      return f.nullPose
+        ? null
+        : { views: [f.view], transform: f.view.transform, emulatedPosition: f.emulated };
+    },
+    getPose(a) {
+      if (a.fixed) return { transform: a.fixed };
+      return f.lostAnchor
+        ? null
+        : { transform: transform(local([a[0] + (f.drift ?? 0), a[1], a[2]])) };
+    },
+    get trackedAnchors() {
+      return f.anchors;
+    },
+    getDepthInformation() {
+      f.depthReads++;
+      return f.sensor;
+    },
+    getHitTestResults() {
+      if (f.noHit) return [];
+      return [
+        {
+          getPose: () => ({ transform: transform(local(f.focus), f.origin[3], f.wall ? 1.57 : 0) }),
+          createAnchor: async () => {
+            if (f.noAnchors) throw Error('No anchor support');
+            const a = {
+              anchorSpace: f.focus.slice(),
+              delete() {
+                if (f.anchors.delete(a)) f.deletes++;
+              },
+            };
+            f.anchors.add(a);
+            return a;
+          },
+        },
+      ];
+    },
+  };
+  f.reset = (origin, known) => {
+    const [x, y, z, a] = origin;
+    const d = transform([x, y, z], a).inverse.matrix;
+    f.origin = origin;
+    f.space.dispatchEvent(
+      Object.assign(new Event('reset'), { transform: known ? { matrix: d } : null }),
+    );
+  };
+  f.visibility = (visible) => {
+    f.session.visibilityState = visible ? 'visible' : 'hidden';
+    f.session.dispatchEvent(new Event('visibilitychange'));
+  };
+  f.step = async (n = 1) => {
+    for (let i = 0; i < n; i++) {
+      f.now += 30;
+      const [x, y, z] = f.focus;
+      const floor = f.depth === 'floor';
+      const el = floor ? 0.83 : 0;
+      const distance = f.distance || 0.85;
+      const eye = local([
+        x,
+        y + (floor ? distance * Math.sin(el) : 0.075),
+        z + distance * Math.cos(el),
+      ]);
+      const projectionMatrix = [1.625, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.035, 0];
+      f.view = { transform: transform(eye, f.origin[3], el), projectionMatrix };
+      const width = 128,
+        height = 104;
+      const integer = f.session.depthDataFormat !== 'float32';
+      const data = integer ? new Uint16Array(width * height) : new Float32Array(width * height);
+      for (let j = 0; j < height; j++)
+        for (let k = 0; k < width; k++) {
+          let d = floor
+            ? (distance * Math.sin(el)) / (Math.sin(el) + Math.cos(el) * ((j + 0.5) / height - 0.5))
+            : 3.2;
+          if (f.depth === 'near' || (f.depth === 'partial' && k < 64)) d = 0.42;
+          if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
+          data[j * width + k] = integer ? Math.round(d * 1000) : d;
+        }
+      const alignment = identity();
+      alignment[12] = f.shift || 0;
+      f.sensor =
+        f.depth === 'missing'
+          ? null
+          : {
+              width,
+              height,
+              rawValueToMeters: integer ? 0.001 : 1,
+              normDepthBufferFromNormView: { matrix: alignment },
+              projectionMatrix,
+              transform: f.view.transform,
+              timestamp: f.now - (f.age || 0),
+            };
+      if (f.sensor) {
+        if (f.offset)
+          f.sensor.transform = transform(local([x + f.offset, y + 0.075, z + distance]));
+        if (f.session.depthUsage === 'gpu-optimized') {
+          f.texture ??= f.device.createTexture({
+            size: [width, height, 2],
+            format: integer ? 'r16uint' : 'r32float',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          });
+          f.device.queue.writeTexture(
+            { texture: f.texture, origin: [0, 0, 1] },
+            data,
+            { bytesPerRow: data.byteLength / height },
+            [width, height],
+          );
+          Object.assign(f.sensor, { texture: f.texture, getViewDescriptor: descriptor });
+        } else f.sensor.data = data.buffer;
+      }
+      // Emulate compositor clearing opaque textures, including null viewer frames.
+      const enc = f.device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            { view: f.color.createView(descriptor()), loadOp: 'clear', storeOp: 'store' },
+          ],
+        })
+        .end();
+      f.device.queue.submit([enc.finish()]);
+      await f.cb(f.now, frame);
+    }
+  };
+  f.read = async () => {
+    const d = f.device,
+      b = d.createBuffer({
+        size: 320 * 256 * 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+    const enc = d.createCommandEncoder();
+    enc.copyTextureToBuffer(
+      { texture: f.color, origin: [0, 0, 1] },
+      { buffer: b, bytesPerRow: 1280 },
+      [320, 256],
+    );
+    d.queue.submit([enc.finish()]);
+    await b.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(b.getMappedRange());
+    let left = 0,
+      right = 0,
+      sum = 0;
+    for (let j = 0; j < 256; j++)
+      for (let i = 0; i < 320; i++) {
+        const start = (j * 320 + i) * 4;
+        if (bytes[start + 3]) {
+          if (i < 152) left++;
+          else right++;
+          sum += bytes[start];
+        }
+      }
+    b.unmap();
+    b.destroy();
+    return { left, right, sum };
+  };
+}
+
+export async function exerciseXR(page) {
+  return page.evaluate(async () => {
+    const f = fixture,
+      g = (await import('./main.js')).app,
+      w = g.w;
+    const check = (ok, message) => {
+      if (!ok)
+        throw Error(message + ' at ' + f.now + ' / ' + g.phase + ' / ' + document.body.innerText);
+    };
+    const click = async (id = 'action') => {
+      const el = document.getElementById(id);
+      check(el.offsetWidth >= 44 && el.offsetHeight >= 44 && !el.disabled, id + ' unavailable');
+      el.click();
+      await Promise.resolve();
+    };
+    const dark = async () => {
+      const { left, right } = await f.read();
+      check(!left && !right, 'leaked pixels ' + left + '/' + right);
+    };
+    const step = f.step;
+    f.deny = true;
+    await click('ar');
+    await new Promise(requestAnimationFrame);
+    check(g.error.includes('denied'), 'permission denial');
+    f.deny = false;
+    f.missing = true;
+    await click('ar');
+    await new Promise(requestAnimationFrame);
+    check(g.error.includes('hit tests') && !g.xr.session, 'missing hit tests');
+    const begin = async () => {
+      await click('ar');
+      await new Promise(requestAnimationFrame);
+      check(
+        f.compatible &&
+          f.mode === 'immersive-ar' &&
+          f.options.requiredFeatures.join() === 'webgpu,hit-test,dom-overlay' &&
+          f.options.optionalFeatures.includes('depth-sensing'),
+        'XR contract',
+      );
+      check(g.mode === 'ar', 'start');
+    };
+    f.missing = false;
+    await begin();
+    const session = f.session,
+      space = f.space;
+    const points = [
+      [0, 0, 0],
+      [1.8, 0, 0],
+      [0.65, 0, 1],
+    ];
+    async function confirm(p) {
+      f.focus = p;
+      await step(9);
+      await click();
+      await step();
+    }
+    async function survey(ps = points) {
+      f.depth = 'floor';
+      for (const p of ps) await confirm(p);
+    }
+    f.wall = true;
+    await step(9);
+    check(!g.target, 'vertical hit');
+    f.wall = false;
+    await survey();
+    check(g.phase === 'hide', 'survey');
+    await confirm(points[0]);
+    await confirm([0.8, 0, 0]);
+    check(g.count === 2 && f.anchors.size === 2, 'two anchors');
+    await click();
+    check(g.phase === 'pass', 'pass');
+    f.nullPose = true;
+    await step();
+    await dark();
+    f.nullPose = false;
+    await step(7);
+    await dark();
+    check(!g.objects().length && document.getElementById('edits').hidden, 'handoff');
+    f.focus = points[2];
+    await step(8);
+    await click();
+    check(
+      session === g.xr.session && space === g.xr.space && g.phase === 'seek',
+      'session continuity',
+    );
+    f.focus = points[0];
+    f.depth = 'far';
+    await step(9);
+    const full = await f.read();
+    check(full.left > 300 && full.right > 300 && g.id === 1, 'visible geometry');
+    f.depth = 'near';
+    await click();
+    await step(2);
+    await dark();
+    check(!w.status(5) && !g.id, 'through wall tap');
+    f.depth = 'partial';
+    await step(2);
+    const partial = await f.read();
+    check(!partial.left && partial.right > 200 && !g.id, 'partial edge ' + JSON.stringify(partial));
+    f.offset = 0.16;
+    await step(2);
+    const reprojection = await f.read();
+    check(reprojection.right < partial.right * 0.3 && !g.id, 'depth camera reprojection');
+    f.offset = 0;
+    f.shift = -0.17;
+    await step(2);
+    await dark();
+    f.shift = 0;
+    f.depth = 'hole';
+    await step(2);
+    check(!g.id, 'unknown center');
+    f.depth = 'far';
+    f.distance = 2.1;
+    await step(9);
+    check(!g.id, 'reach');
+    f.distance = 0.85;
+    await step(9);
+    check(g.id === 1, 'first selection');
+    await click();
+    await step();
+    check(g.phase === 'open' && w.status(5) === 1, 'first collect');
+    f.depth = 'near';
+    await step(31);
+    await dark();
+    f.depth = 'far';
+    await step(35);
+    check(g.phase === 'seek' && !g.id, 'collected once');
+    f.focus = [0.8, 0, 0];
+    await step(9);
+    async function interrupt(key, value, restore = false) {
+      const time = w.status(6);
+      f[key] = value;
+      await step(2);
+      await dark();
+      check(!g.ready && !g.objects().length && !g.id && !g.pending, 'pause ' + key);
+      g.action();
+      check(w.status(5) === 1, 'paused collection');
+      f[key] = restore;
+      await step(4);
+      await dark();
+      check(w.status(6) === time && !g.ready, 'paused time ' + key);
+      await step(4);
+      check(g.ready && g.id === 2 && w.status(6) > time, 'resume ' + key);
+    }
+    for (const key of ['nullPose', 'emulated', 'lostAnchor']) await interrupt(key, true);
+    for (const value of ['missing', 'invalid']) await interrupt('depth', value, 'far');
+    f.depth = 'missing';
+    const frozen = w.status(6);
+    await step(110);
+    await dark();
+    check(
+      !g.ready && w.status(6) === frozen && g.xr.depthMode === 'enabled',
+      'no downgrade during prolonged loss',
+    );
+    f.depth = 'far';
+    await step(8);
+    await interrupt('age', 250, 0);
+    await interrupt('drift', 0.12, 0);
+    // An outstanding GPU pick cannot survive even a very short visibility loss.
+    await click();
+    const pending = step();
+    f.visibility(false);
+    await pending;
+    check(w.status(5) === 1 && !g.pending, 'stale GPU read');
+    f.visibility(true);
+    await step(8);
+    f.visibility(false);
+    await step();
+    await dark();
+    f.visibility(true);
+    await step(8);
+    const first = [1, 0.2, -0.5, 0.81];
+    f.reset(first, true);
+    await step(3);
+    await dark();
+    await step(6);
+    const expected = first[0] + 0.8 * Math.cos(first[3]);
+    check(
+      g.id === 2 &&
+        Math.abs(w.item(1, 0) - expected) < 0.001 &&
+        Math.abs(w.item(1, 3) - first[3]) < 0.001,
+      'inverse reset without double applying anchors',
+    );
+    const next = [-1, 0.3, 0.7, -1.2];
+    f.reset(next, false);
+    await step(9);
+    await dark();
+    check(g.manual && !g.objects().length && f.anchors.size === 0, 'unknown reset');
+    await survey([points[1], points[0], points[2]]);
+    check(g.manual && g.notice.includes('fit'), 'wrong order');
+    await confirm(points[0]);
+    await click('retry');
+    check(!w.status(3), 'retry');
+    await survey([points[0], points[0], points[0]]);
+    check(g.manual, 'degenerate marks');
+    await survey([[0.005, 0, 0], points[1], points[2]]);
+    check(!g.ready && !g.manual && !g.objects().length, 'post-fit stability');
+    f.depth = 'far';
+    f.focus = [0.8, 0, 0];
+    await step(9);
+    check(f.anchors.size === 1, 'repaired remaining anchor');
+    const error = Math.hypot(
+      w.item(1, 0) - next[0] - 0.8 * Math.cos(next[3]),
+      w.item(1, 2) - next[2] + 0.8 * Math.sin(next[3]),
+    );
+    check(
+      error < 0.01 && g.id === 2 && w.status(5) === 1 && f.session === session,
+      'manual repair ' + error,
+    );
+    await session.end();
+    check(g.mode === 'home' && g.saved && f.cancels === 1, 'session cleanup');
+    f.noAnchors = true;
+    f.gpu = true;
+    f.format = 'unsigned-short';
+    await begin();
+    await step(9);
+    await dark();
+    check(g.manual, 're-entry requires alignment');
+    await survey();
+    f.depth = 'far';
+    f.focus = [0.8, 0, 0];
+    await step(9);
+    check(g.id === 2 && w.status(5) === 1, 'GPU depth');
+    f.depth = 'near';
+    await step(2);
+    await dark();
+    f.depth = 'far';
+    await step(3);
+    await click();
+    await step(67);
+    check(g.phase === 'done', 'round over');
+    await click();
+    check(!g.count && g.phase === 'survey', 'replay');
+    await survey();
+    await confirm(points[0]);
+    check(g.count === 1 && !f.anchors.size, 'reference-only play');
+    f.reset(next, false);
+    await click('restart');
+    check(!g.count && !g.manual, 'cancel recovery');
+    await f.session.end();
+    const withoutDepth = [];
+    document.querySelector('#count').value = '1';
+    f.origin = [0, 0, 0, 0];
+    f.gpu = false;
+    for (const reason of ['unsupported', 'ungranted', 'missing', 'invalid']) {
+      f.unsupported = reason === 'unsupported';
+      f.ungranted = reason === 'ungranted';
+      f.depth = reason;
+      f.focus = points[0];
+      const before = f.depthReads;
+      await begin();
+      const original = f.session;
+      if (f.unsupported || f.ungranted) {
+        await step(9);
+        check(f.depthReads === before, 'queried unavailable sensor');
+      } else {
+        await step(20);
+        check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate');
+        await step(90);
+      }
+      check(
+        g.xr.depthMode === 'off' &&
+          g.ready &&
+          document.body.innerText.includes('Furniture cannot hide'),
+        'no-depth explanation ' + reason,
+      );
+      const reads = f.depthReads;
+      await survey();
+      await confirm(points[0]);
+      await click();
+      await step(2);
+      await dark();
+      check(
+        g.phase === 'pass' && !document.body.innerText.includes('Furniture cannot hide'),
+        'private handoff',
+      );
+      f.focus = points[2];
+      await step(8);
+      await click();
+      f.depth = 'near';
+      f.focus = points[0];
+      await step(9);
+      check(g.id === 1 && (await f.read()).sum > 0, 'virtual visibility without depth');
+      const paused = w.status(6);
+      f.nullPose = true;
+      await step(2);
+      await dark();
+      f.nullPose = false;
+      await step(4);
+      await dark();
+      check(!g.ready && w.status(6) === paused, 'tracking gate without depth');
+      await step(5);
+      check(g.id === 1 && w.status(6) > paused, 'resume without depth');
+      f.reset(next, false);
+      // With no public hit there should be no landmark reticle either.
+      f.noHit = true;
+      await step(9);
+      await dark();
+      check(g.manual && !g.objects().length, 'manual recovery without depth');
+      f.noHit = false;
+      await survey();
+      f.depth = 'near';
+      f.focus = points[0];
+      await step(9);
+      check(g.id === 1 && original === g.xr.session, 'relocalized no-depth session');
+      await click();
+      await step(67);
+      check(g.phase === 'done', 'no-depth completion');
+      await click();
+      check(
+        g.phase === 'survey' && !g.count && f.depthReads === reads,
+        'no-depth replay and no sampling',
+      );
+      withoutDepth.push(reason);
+      await original.end();
+      f.origin = [0, 0, 0, 0];
+    }
+    f.ungranted = f.unsupported = false;
+    for (const format of ['unsigned-short', 'luminance-alpha', 'float32']) {
+      f.format = format;
+      f.gpu = format === 'float32';
+      await begin();
+      await survey();
+      await confirm(points[0]);
+      check(g.count === 1, 'format ' + format);
+      f.depth = 'far';
+      await step(9);
+      check((await f.read()).sum > 0, 'visible ' + format);
+      f.depth = 'near';
+      await step(2);
+      await dark();
+      if (!f.gpu) {
+        // Reset so each format starts a clean round rather than recovery.
+        await click('repair');
+        await click('restart');
+        await f.session.end();
+      }
+    }
+    g.device.destroy();
+    await g.device.lost;
+    await new Promise(requestAnimationFrame);
+    check(g.lost && !g.xr.session && f.cancels === 9, 'device loss');
+    return { full, partial, reprojection, error, withoutDepth, ends: f.ends, deletes: f.deletes };
+  });
+}

@@ -102,7 +102,7 @@ async function interaction(touch) {
   await page.goto(url);
   const card = page.getByRole('link', { name: /Spatial Atelier/ });
   await card.locator('img').evaluate((img) => img.decode());
-  assert.equal(await page.locator('a.experiment').count(), 4);
+  assert.equal(await page.locator('a.experiment').count(), 5);
   await card.click();
   await page.waitForURL(route);
   await ready(page);

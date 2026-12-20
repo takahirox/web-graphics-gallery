@@ -1,0 +1,241 @@
+import { distance, Immersion } from './xr.js';
+export const phases = ['survey', 'hide', 'pass', 'seek', 'open', 'done'];
+export class Game {
+  constructor(w, renderer, update) {
+    Object.assign(this, { w, renderer, device: renderer.device, update, mode: 'home', epoch: 0 });
+    this.xr = new Immersion(this);
+    this.invalidate();
+  }
+  get phase() {
+    return phases[this.w.status(0)];
+  }
+  get manual() {
+    return !!this.w.status(2);
+  }
+  get ready() {
+    return !!this.w.status(1);
+  }
+  get count() {
+    return this.w.status(4);
+  }
+  get surveying() {
+    return this.manual || this.phase === 'survey';
+  }
+  get aiming() {
+    return this.surveying || (this.phase === 'hide' && (this.moving || this.count < this.goal));
+  }
+  active(key) {
+    for (let i = 0; i < this.count; i++)
+      if (this.w.item(i, 4) === key)
+        return !this.w.item(i, 5) || (this.phase === 'open' && this.w.status(8) === key);
+    return false;
+  }
+  invalidate() {
+    this.epoch++;
+    this.pending = this.lastHit = this.target = null;
+    this.id = this.lastID = 0;
+    this.notice = '';
+    this.busy = false;
+  }
+  interrupt() {
+    this.w.pause();
+    this.invalidate();
+    this.update();
+  }
+  start(count) {
+    this.goal = count;
+    this.xr.release();
+    this.w.start(count);
+    this.invalidate();
+    this.moving = false;
+    this.index = 0;
+    this.saved = false;
+    this.resetView?.();
+    if (this.mode === 'preview') {
+      // Fixed public landmarks in the simulated room. No sensor calibration.
+      for (let i = 0; i < 8; i++) this.w.tick(20);
+      for (const p of [
+        [0, 0, 0],
+        [1.8, 0, 0],
+        [0.65, 0, 1],
+      ])
+        this.w.mark(...p, 0, 0, 0);
+    }
+    this.update();
+  }
+  enter(resume) {
+    this.mode = 'ar';
+    if (resume) {
+      this.invalidate();
+      this.w.reset_space(false, 0, 0, 0, 0);
+      this.update();
+    } else this.start(this.goal);
+  }
+  leave(message) {
+    if (this.mode === 'ar') {
+      this.saved = !['survey', 'done'].includes(this.phase);
+      this.interrupt();
+    }
+    this.invalidate();
+    this.mode = 'home';
+    this.error = message;
+    this.renderer.clear();
+    this.resetView?.();
+    this.update();
+  }
+  repair() {
+    this.xr.release();
+    this.w.reset_space(false, 0, 0, 0, 0);
+    this.invalidate();
+    this.update();
+  }
+  edit(name) {
+    if (!this.ready || this.manual || this.phase !== 'hide') return;
+    const { w } = this;
+    if (name === 'cycle') this.index = (this.index + 1) % this.count;
+    if (name === 'move') this.moving = true;
+    if (name === 'cancel') this.moving = false;
+    if (name === 'remove') w.remove(this.index);
+    if (name === 'undo') w.undo();
+    this.index = Math.min(this.index, Math.max(0, this.count - 1));
+    this.invalidate();
+    this.xr.release(false);
+    this.update();
+  }
+  action() {
+    const { w, phase } = this;
+    if (!this.ready || this.pending) return;
+    this.notice = '';
+    if (this.aiming) {
+      if (this.target) this.pending = { p: this.target.p };
+    } else if (phase === 'hide') {
+      w.pass();
+      this.invalidate();
+      this.xr.release(false);
+      this.resetView?.();
+    } else if (phase === 'pass') {
+      if (!w.seek(...(this.mode === 'preview' ? [0, 0, 0] : this.eye)))
+        this.notice = 'Return closer to the shared starting point.';
+      else this.invalidate();
+    } else if (phase === 'seek' && this.id) this.pending = { id: this.id };
+    else if (phase === 'done') this.start(this.goal);
+    this.update();
+  }
+
+  objects() {
+    const { w, phase } = this;
+    if (!this.ready || this.manual || !['hide', 'seek', 'open'].includes(phase)) return [];
+    const list = [];
+    for (let i = 0; i < this.count; i++) {
+      const key = w.item(i, 4);
+      if (!this.active(key)) continue;
+      const opening = phase === 'open' && w.status(8) === key;
+      list.push([
+        ...[0, 1, 2, 3].map((j) => w.item(i, j)),
+        key,
+        opening ? w.status(9) / 1000 : -1,
+        i * 0.23,
+        0,
+      ]);
+    }
+    return list;
+  }
+  // Snapshot the intent before submission. A tap during mapAsync must wait for
+  // the next frame. Epoch changes retire all outstanding reads and anchors.
+  render({ views, eye, hit, dt, light, rays }) {
+    const { w, epoch, phase } = this;
+    this.eye = eye;
+    const busy = this.busy;
+    const intent = !busy && this.pending;
+    const testing = intent?.p && hit && distance(intent.p, hit.p) < 0.035;
+    const provisional = testing && !this.surveying ? hit.create?.() : null;
+    const objects = this.objects();
+    const marker = this.ready && hit && [...hit.p, this.surveying ? 0.042 : 0.139];
+    const reads = views.map((v) =>
+      this.renderer.draw({ ...v, objects, light, rays, hit: marker, blank: !this.ready }),
+    );
+    if (busy) {
+      this.waited += dt;
+      if (this.checking && (!hit || distance(this.checking, hit.p) > 0.035)) this.missed = true;
+      if (this.waited > 250) this.interrupt();
+      return Promise.all(reads).then((results) => {
+        if (epoch === this.epoch && results.some((r) => !r.healthy)) this.interrupt();
+      });
+    }
+    this.busy = true;
+    this.waited = 0;
+    this.checking = hit?.p;
+    this.missed = false;
+    const release = () => provisional?.then((a) => a?.delete());
+    return Promise.all(reads).then(
+      (results) => {
+        if (this.epoch !== epoch) {
+          release();
+          return;
+        }
+        this.busy = false;
+        const valid = results.every((r) => r.healthy);
+        if (!valid) {
+          release();
+          this.interrupt();
+          return;
+        }
+        w.tick(dt + this.waited);
+        if (phase !== this.phase) {
+          release();
+          this.invalidate();
+          this.update();
+          return;
+        }
+        // Keep only coordinates across XR frames, never an XRHitTestResult.
+        const next = !this.missed && hit && results.every((r) => r.supported) ? { p: hit.p } : null;
+        this.target =
+          next && this.lastHit && distance(next.p, this.lastHit.p) < 0.035 ? next : null;
+        this.lastHit = next;
+        const id = results[0].id;
+        this.id = id && id === this.lastID && results.every((r) => r.id === id) ? id : 0;
+        this.lastID = results.every((r) => r.id === id) ? id : 0;
+        if (intent) {
+          this.pending = null;
+          if (intent.p && testing && this.target) {
+            if (this.surveying) {
+              const repair = this.manual;
+              if (!w.mark(...hit.p, ...eye))
+                this.notice = 'Marks did not fit. Retry A, B, C with unequal spacing.';
+              if (repair && !this.manual) this.xr.rebuild = true;
+              this.target = this.lastHit = null;
+            } else {
+              const key = w.place(
+                ...hit.p,
+                hit.yaw,
+                hit.anchorYaw,
+                this.moving ? this.index : this.count,
+              );
+              if (key) {
+                this.index = this.moving ? this.index : this.count - 1;
+                this.moving = false;
+                this.target = this.lastHit = null;
+                this.xr.release(false);
+                this.xr.attach(key, provisional);
+              } else {
+                release();
+                this.notice = 'Choose a clear spot closer to home, away from other chests.';
+              }
+            }
+          } else {
+            release();
+            if (intent.id && this.id === intent.id && w.collect(intent.id, ...eye)) {
+              this.invalidate();
+              navigator.vibrate?.(24);
+            }
+          }
+        }
+        this.update();
+      },
+      (err) => {
+        release();
+        throw err;
+      },
+    );
+  }
+}

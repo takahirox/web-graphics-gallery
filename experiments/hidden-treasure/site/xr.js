@@ -1,0 +1,371 @@
+import { depthFrame, Budget } from './gpu.js';
+
+export const neutral = () => ({ sun: [-0.53, 0.77, 0.35], energy: [3.4, 2.88, 2.32, 0.93] });
+const safe = (fn) => {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+};
+const xyz = (p) => [p.x, p.y, p.z];
+const yaw = (m) => Math.atan2(m[8], m[10]);
+export const distance = (a, b) => Math.hypot(...a.slice(0, 3).map((v, i) => v - b[i]));
+const matrix = (m) => m?.length === 16 && m.every(Number.isFinite);
+function rigid(m) {
+  if (!matrix(m)) return false;
+  const dot = (a, b) => m[a] * m[b] + m[a + 1] * m[b + 1] + m[a + 2] * m[b + 2];
+  return (
+    [0, 4, 8].every((i) => Math.abs(dot(i, i) - 1) < 0.002 && Math.abs(m[i + 3]) < 0.002) &&
+    Math.abs(dot(0, 4)) + Math.abs(dot(0, 8)) + Math.abs(dot(4, 8)) < 0.004 &&
+    Math.abs(m[15] - 1) < 0.002 &&
+    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+      m[4] * (m[1] * m[10] - m[2] * m[9]) +
+      m[8] * (m[1] * m[6] - m[2] * m[5]) >
+      0.997
+  );
+}
+function pose(p, level = false) {
+  const m = p?.transform?.matrix;
+  return !p?.emulatedPosition && rigid(m) && (!level || m[5] > 0.995) ? p.transform : null;
+}
+function smooth(light, probe, frame, space, dt) {
+  let goal = neutral();
+  const sample = probe && safe(() => frame.getLightEstimate(probe));
+  const m = sample && safe(() => pose(frame.getPose(probe.probeSpace, space))?.matrix);
+  if (m) {
+    const [x, y, z] = xyz(sample.primaryLightDirection);
+    const sun = [0, 1, 2].map((i) => m[i] * x + m[i + 4] * y + m[i + 8] * z);
+    sun[1] = Math.max(0.4, sun[1]);
+    const sh = sample.sphericalHarmonicsCoefficients;
+    const energy = [...xyz(sample.primaryLightIntensity), 0.23 * (sh[0] + sh[1] + sh[2])];
+    if ([...sun, ...energy].every(Number.isFinite))
+      goal = {
+        sun: sun.map((v) => v / Math.hypot(...sun)),
+        energy: energy.map((v) => Math.min(8, Math.max(0.24, v))),
+      };
+  }
+  for (const k of ['sun', 'energy'])
+    light[k] = light[k].map((v, i) => v + (goal[k][i] - v) * (1 - Math.exp(-dt / 330)));
+}
+export async function adapter() {
+  if (!navigator.gpu) throw Error('WebGPU is unavailable. Use a compatible browser over HTTPS.');
+  const request = async (ar) => {
+    const gpu = await navigator.gpu.requestAdapter(ar ? { xrCompatible: true } : {});
+    if (!gpu) throw Error('No compatible WebGPU adapter.');
+    const device = await gpu.requestDevice({
+      requiredFeatures: gpu.features.has('timestamp-query') ? ['timestamp-query'] : [],
+    });
+    return { device, ar, info: gpu.info };
+  };
+  try {
+    if (window.XRGPUBinding && (await navigator.xr?.isSessionSupported('immersive-ar')))
+      return await request(true);
+  } catch {
+    /* The parlor can use a standard adapter. */
+  }
+  return request(false);
+}
+
+export class Immersion {
+  constructor(game) {
+    this.game = game;
+    this.anchors = new Map();
+    this.generation = 0;
+  }
+  async start(root, resume) {
+    if (this.session || this.starting) return;
+    this.starting = true;
+    const { game: g } = this;
+    const { signal } = (this.abort = new AbortController());
+    const listen = (target, name, cb) => target.addEventListener(name, cb, { signal });
+    try {
+      const requiredFeatures = ['webgpu', 'hit-test', 'dom-overlay'];
+      const gpuDepth = !!XRGPUBinding.prototype.getDepthInformation;
+      const s = await navigator.xr.requestSession('immersive-ar', {
+        requiredFeatures,
+        optionalFeatures: ['depth-sensing', 'anchors', 'light-estimation'],
+        domOverlay: { root },
+        depthSensing: {
+          usagePreference: gpuDepth ? ['gpu-optimized', 'cpu-optimized'] : ['cpu-optimized'],
+          dataFormatPreference: ['float32', 'unsigned-short', 'luminance-alpha'],
+          matchDepthView: true,
+        },
+      });
+      if (signal.aborted) {
+        await s.end();
+        return;
+      }
+      this.session = s;
+      listen(s, 'end', () => this.cleanup('AR ended.'));
+      if (s.environmentBlendMode !== 'alpha-blend' || !s.domOverlayState)
+        throw Error('Camera passthrough and touch overlay required.');
+      if (s.enabledFeatures && requiredFeatures.some((f) => !s.enabledFeatures.includes(f)))
+        throw Error('AR requires WebGPU, hit tests and a touch overlay.');
+      // Some implementations throw on depth getters when the optional
+      // feature wasn't granted. Only query metadata during negotiation.
+      const granted = !s.enabledFeatures || s.enabledFeatures.includes('depth-sensing');
+      this.usage = granted && safe(() => s.depthUsage);
+      this.sensorFormat = granted && safe(() => s.depthDataFormat);
+      const cpu = this.usage === 'cpu-optimized';
+      const gpu =
+        this.usage === 'gpu-optimized' && gpuDepth && this.sensorFormat !== 'luminance-alpha';
+      this.depthMode =
+        (cpu || gpu) && ['float32', 'unsigned-short', 'luminance-alpha'].includes(this.sensorFormat)
+          ? 'probing'
+          : 'off';
+      this.probeMs = 0;
+      const b = (this.binding = new XRGPUBinding(s, g.device));
+      this.format = b.getPreferredColorFormat();
+      this.layer = b.createProjectionLayer({
+        colorFormat: this.format,
+        depthStencilFormat: 'depth24plus',
+        scaleFactor: 0.85,
+      });
+      this.layer.blendTextureSourceAlpha = true;
+      s.updateRenderState({ layers: [this.layer], depthNear: 0.035, depthFar: 20 });
+      const [space, viewer] = await Promise.all(
+        ['local', 'viewer'].map((name) => s.requestReferenceSpace(name)),
+      );
+      if (signal.aborted) return;
+      this.space = space;
+      const source = await s.requestHitTestSource({ space: viewer });
+      if (signal.aborted) {
+        source?.cancel();
+        return;
+      }
+      if (!source) throw Error('Surface detection unavailable.');
+      this.source = source;
+      this.last = null;
+      this.previous = null;
+      this.light = neutral();
+      this.budget = new Budget();
+      listen(space, 'reset', (e) => {
+        const m = e.transform?.matrix;
+        const valid = rigid(m) && m[5] > 0.9999;
+        g.interrupt();
+        g.w.reset_space(valid, ...(valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0]));
+        if (!valid) this.release();
+        this.previous = null;
+        g.update();
+      });
+      listen(s, 'visibilitychange', () => {
+        this.previous = null;
+        g.interrupt();
+      });
+      if (s.requestLightProbe)
+        Promise.resolve(safe(() => s.requestLightProbe()))
+          .then((p) => {
+            if (!signal.aborted) this.probe = p;
+          })
+          .catch(() => {});
+      g.renderer.clear();
+      g.enter(resume);
+      const loop = (time, frame) => {
+        if (signal.aborted) return;
+        try {
+          const work = this.frame(time, frame);
+          work?.catch((e) => {
+            if (!signal.aborted) this.stop(e.message);
+          });
+          s.requestAnimationFrame(loop);
+          return work;
+        } catch (error) {
+          this.stop('AR rendering stopped. ' + error.message);
+        }
+      };
+      s.requestAnimationFrame(loop);
+    } catch (e) {
+      if (signal.aborted) return;
+      await this.stop(
+        e.name === 'NotAllowedError'
+          ? 'AR permission denied. Allow access to try again.'
+          : e.name === 'NotSupportedError'
+            ? 'AR requires WebGPU, hit tests and a touch overlay.'
+            : e.message,
+      );
+    } finally {
+      this.starting = false;
+    }
+  }
+  release(all = true) {
+    if (all) {
+      this.generation++;
+      this.rebuild = false;
+    }
+    for (const [key, a] of this.anchors)
+      if (all || !this.game.w.retained(key)) {
+        safe(() => a.delete());
+        this.anchors.delete(key);
+      }
+  }
+  cleanup(message) {
+    this.abort?.abort();
+    this.release();
+    safe(() => this.source?.cancel());
+    safe(() => this.layer?.destroy());
+    this.layer = this.source = this.space = this.binding = this.session = this.probe = null;
+    this.game.leave(message);
+  }
+  async stop(message) {
+    const s = this.session;
+    this.cleanup(message);
+    if (s) await safe(() => s.end())?.catch(() => {});
+  }
+  attach(key, promise) {
+    const generation = this.generation;
+    promise?.then((a) => {
+      if (!a) return;
+      if (this.generation !== generation || !this.session || !this.game.w.retained(key)) {
+        safe(() => a.delete());
+        return;
+      }
+      this.anchors.set(key, a);
+    });
+  }
+  frame(time, frame) {
+    const { session: s, game: g, space, source, binding } = this;
+    if (
+      this.depthMode === 'probing' &&
+      this.usage === 'cpu-optimized' &&
+      !frame.getDepthInformation
+    )
+      this.depthMode = 'off';
+    const dt = this.last === null ? 16 : time - this.last;
+    this.last = time;
+    const viewer = s.visibilityState === 'visible' && safe(() => frame.getViewerPose(space));
+    const devicePose = pose(viewer);
+    if (!viewer?.views?.length) {
+      this.previous = null;
+      g.interrupt();
+      return;
+    }
+    const eye = devicePose && xyz(devicePose.position);
+    let good = !!eye && dt > 0 && dt <= 250;
+    if (good && this.previous) {
+      const m = devicePose.matrix,
+        p = this.previous.matrix;
+      if (
+        distance(this.previous.eye, eye) > 0.28 ||
+        m[8] * p[8] + m[9] * p[9] + m[10] * p[10] < 0.82
+      )
+        good = false;
+    }
+    this.previous = eye ? { eye, matrix: devicePose.matrix } : null;
+    if (good && !g.manual)
+      for (const [key, anchor] of this.anchors) {
+        if (!g.active(key)) continue;
+        const transform =
+          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
+          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
+        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix))) {
+          good = false;
+          break;
+        }
+      }
+    const views = viewer.views.map((v) => {
+      const sub = binding.getViewSubImage(this.layer, v),
+        descriptor = sub.getViewDescriptor();
+      const camera = {
+        eye: xyz(v.transform.position),
+        view: v.transform.inverse.matrix,
+        projection: v.projectionMatrix,
+      };
+      const noDepth = this.depthMode === 'off';
+      const depth = noDepth
+        ? null
+        : safe(() => {
+            if (s.depthActive === false) return null;
+            const info =
+              this.usage === 'gpu-optimized'
+                ? binding.getDepthInformation(v)
+                : frame.getDepthInformation(v);
+            const sample = depthFrame(info, this.sensorFormat, time, camera);
+            return sample && rigid(sample.view) ? sample : null;
+          });
+      if (
+        !rigid(camera.view) ||
+        !matrix(camera.projection) ||
+        (!depth && this.depthMode === 'enabled')
+      )
+        good = false;
+      return {
+        camera,
+        noDepth,
+        depth,
+        format: this.format,
+        size: [sub.colorTexture.width, sub.colorTexture.height],
+        viewport: sub.viewport,
+        color: sub.colorTexture.createView(descriptor),
+        z: sub.depthStencilTexture.createView(descriptor),
+      };
+    });
+    if (!good) {
+      g.interrupt();
+      for (const v of views) g.renderer.draw({ ...v, noDepth: false, depth: null });
+      return;
+    }
+    // Hold the survey behind a blank layer while testing actual usable pixels.
+    // Both outcomes are latched for the session. Loss after success always
+    // pauses play, even if it lasts longer than this startup budget.
+    if (this.depthMode === 'probing') {
+      const epoch = g.epoch;
+      this.probeMs += dt;
+      const elapsed = this.probeMs;
+      const reads = views.map((v) =>
+        g.renderer.draw({ ...v, blank: true, light: this.light, rays: 2 }),
+      );
+      return Promise.all(reads).then((results) => {
+        if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
+        if (results.every((r) => r.healthy)) this.depthMode = 'enabled';
+        else if (elapsed >= 3000) this.depthMode = 'off';
+        g.update();
+      });
+    }
+    if (this.rebuild) {
+      this.rebuild = false;
+      if (
+        frame.createAnchor &&
+        window.XRRigidTransform &&
+        (!s.enabledFeatures || s.enabledFeatures.includes('anchors'))
+      ) {
+        for (let i = 0; i < g.count; i++) {
+          const [x, y, z, a, key] = [0, 1, 2, 3, 4].map((j) => g.w.item(i, j));
+          if (!g.active(key)) continue;
+          const transform = new XRRigidTransform(
+            { x, y, z },
+            { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
+          );
+          this.attach(
+            key,
+            Promise.resolve(safe(() => frame.createAnchor(transform, space))).catch(() => null),
+          );
+        }
+      }
+    }
+    this.budget.sample(dt);
+    smooth(this.light, this.probe, frame, space, dt);
+    let hit;
+    if (g.aiming) {
+      const result = safe(() => frame.getHitTestResults(source)[0]);
+      const t = result && safe(() => pose(result.getPose(space), true));
+      if (t) {
+        const p = xyz(t.position);
+        if (distance(p, eye) < 2.5 && distance(p, eye) > 0.23) {
+          hit = {
+            p,
+            yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]),
+            anchorYaw: yaw(t.matrix),
+            create: () =>
+              Promise.resolve(
+                safe(() =>
+                  result.createAnchor ? result.createAnchor() : frame.createAnchor?.(t, space),
+                ),
+              ).catch(() => null),
+          };
+        }
+      }
+    }
+    return g.render({ views, eye, dt, hit, light: this.light, rays: this.budget.rays });
+  }
+}
