@@ -33,7 +33,7 @@ function update() {
   show('play', !home);
   show('exit', !home);
   root.querySelector('a').hidden = !home;
-  root.classList.toggle('covered', !!g.coverHandoff);
+  root.classList.toggle('covered', !!g.covered);
   canvas.hidden = ar;
   show('mode', !ar, 'Preview · simulated');
   if (home) {

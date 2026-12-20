@@ -32,6 +32,10 @@ export class Game {
   }
   invalidate() {
     this.epoch++;
+    // A paused XR session can retain its last projection indefinitely, and
+    // the preview canvas can still show a hiding draw during handoff.
+    // Keep the cover across further invalidations, including an immediate seek.
+    if (this.phase === 'pass' || (!this.ready && this.phase !== 'survey')) this.covered = true;
     this.pending = this.lastHit = this.target = null;
     this.id = this.lastID = 0;
     this.notice = '';
@@ -74,13 +78,13 @@ export class Game {
     } else this.start(this.goal);
   }
   leave(message) {
-    this.coverHandoff = false;
     if (this.mode === 'ar') {
       this.saved = !['survey', 'done'].includes(this.phase);
       this.interrupt();
     }
     this.invalidate();
     this.mode = 'home';
+    this.covered = false;
     this.error = message;
     this.renderer.clear();
     this.resetView?.();
@@ -118,9 +122,6 @@ export class Game {
       if (this.target) this.pending = { p: this.target.p };
     } else if (phase === 'hide') {
       w.pass();
-      // Without a viewer pose we cannot acquire a new projection image.
-      // Cover the last hiding frame even if the seeker taps immediately.
-      this.coverHandoff = this.mode === 'ar';
       this.invalidate();
       this.xr.release(false);
       this.resetView?.();
@@ -195,7 +196,7 @@ export class Game {
   }
   accept(batch) {
     // Only a healthy readback from the current epoch can retire the cover.
-    this.coverHandoff = false;
+    this.covered = false;
     const { w, phase } = this;
     const { eye } = batch.at(-1);
     const { intent, hit, testing, provisional } = batch[0];
