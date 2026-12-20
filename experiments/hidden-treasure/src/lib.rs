@@ -388,6 +388,9 @@ pub fn item(i: usize, j: u32) -> f32 {
             2 => p.z,
             3 => p.a,
             4 => c.key as f32,
+            // A rejected hit anchor is rebuilt at the same position with
+            // its original relative yaw. Tracking applies the offset once.
+            6 => p.a - c.offset.a,
             _ => c.found as u8 as f32,
         }
     })

@@ -15,6 +15,7 @@ struct Frame {
   hit: vec4f, // w = marker radius
   objects: array<Object, 6>,
   reproject: f32,
+  probing: f32,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
@@ -107,24 +108,40 @@ fn viewerDepthAt(uv:vec2f) -> f32 {
   if bits==0u || bits==unknown {return 0.;}
   return bitcast<f32>(~bits);
 }
-fn agrees(real:f32, expected:f32, surface:bool, tolerance:f32) -> bool {
+fn covered(uv:vec2f) -> bool {
+  return depthAt(uv)>0. && (f.reproject==0. || viewerDepthAt(uv)>0.);
+}
+// Probe the aim ray and the same 5×5 pixel centers used for picking.
+// Startup doesn't require a surface hit or a particular viewing angle.
+fn aimCovered() -> bool {
+  if !covered(vec2f(0.5)) {return false;}
+  let size=f.viewport.zw;
+  let center=floor(size*0.5)+0.5;
+  for(var y=-2;y<=2;y++){
+    for(var x=-2;x<=2;x++){
+      if !covered((center+vec2f(f32(x),f32(y)))/size) {return false;}
+    }
+  }
+  return true;
+}
+fn agrees(real:f32, expected:f32, surface:bool) -> bool {
   let gap=real-expected;
-  if surface {return real>0. && gap>=-tolerance && gap<=0.065;}
+  if surface {return real>0. && gap>=-0.023 && gap<=0.065;}
   return real>0. && gap>0.008+0.004*expected;
 }
-fn visible(p:vec3f, surface:bool, tolerance:f32) -> bool {
+fn visible(p:vec3f, surface:bool) -> bool {
   let v = f.sensorView * vec4f(p,1);
   let clip = f.sensorProjection*v;
   if !(clip.w>0.) {return false;}
   let uv = clip.xy/clip.w * vec2f(0.5,-0.5) + 0.5;
   if !all(uv>=vec2f(0)) || !all(uv<=vec2f(1)) {return false;}
-  if !agrees(depthAt(uv),-v.z,surface,tolerance) {return false;}
+  if !agrees(depthAt(uv),-v.z,surface) {return false;}
   if f.reproject==0. {return true;}
   let view=f.view*vec4f(p,1);
   let screen=f.projection*view;
   let at=screen.xy/screen.w*vec2f(0.5,-0.5)+0.5;
   if !(screen.w>0.) || !all(at>=vec2f(0)) || !all(at<vec2f(1)) {return false;}
-  return agrees(viewerDepthAt(at),-view.z,surface,tolerance);
+  return agrees(viewerDepthAt(at),-view.z,surface);
 }
 @compute @workgroup_size(1)
 fn inspect(){
@@ -148,16 +165,16 @@ fn inspect(){
     let uv=(vec2f(f32(i%5u),f32(i/5u))+0.5)/5.;
     // Finite uncertainty footprints can cover the viewer even when most
     // sensor texels are valid. Count only probes with usable coverage in both.
-    if depthAt(uv)>0. && (f.reproject==0. || viewerDepthAt(uv)>0.) {n++;}
+    if covered(uv) {n++;}
   }
   // Keep failures across submissions, even when the CPU hasn't mapped the
   // first failed read yet. Only a new probe or recovery can clear the latch.
-  health[0] &= u32(n>=6u);
+  health[0] &= u32(n>=6u && (f.probing==0. || aimCovered()));
   var supported = f.hit.w>0.;
   if supported && f.sun.w>0. {
     for(var j=0; j<9; j++){
       let p = f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
-      if !visible(p,true,0.065) {supported=false;}
+      if !visible(p,true) {supported=false;}
     }
   }
   health[1]=u32(supported);
@@ -301,7 +318,7 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
 @fragment fn shade(s:Surface)->Pixel{
   if health[0]==0u {discard;}
   let m=s.material;
-  if f.sun.w>0. && !visible(s.world,m>=10u,0.023) {discard;}
+  if f.sun.w>0. && !visible(s.world,m>=10u) {discard;}
   let o=f.objects[s.index];
   if m==11u{
     let r=length(s.local.xz)/f.hit.w;
