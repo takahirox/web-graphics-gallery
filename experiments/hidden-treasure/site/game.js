@@ -35,7 +35,8 @@ export class Game {
     this.pending = this.lastHit = this.target = null;
     this.id = this.lastID = 0;
     this.notice = '';
-    this.busy = false;
+    for (const frame of this.frames ?? []) frame.provisional?.then((a) => a?.delete());
+    this.frames = [];
   }
   interrupt() {
     this.w.pause();
@@ -143,99 +144,102 @@ export class Game {
   // Snapshot the intent before submission. A tap during mapAsync must wait for
   // the next frame. Epoch changes retire all outstanding reads and anchors.
   render({ views, eye, hit, dt, light, rays }) {
-    const { w, epoch, phase } = this;
+    const { epoch, frames } = this;
     this.eye = eye;
-    const busy = this.busy;
-    const intent = !busy && this.pending;
+    const intent = frames.some((f) => f.intent) ? null : this.pending;
     const testing = intent?.p && hit && distance(intent.p, hit.p) < 0.035;
-    const provisional = testing && !this.surveying ? hit.create?.() : null;
+    // Keep only coordinates across frames, never an XRHitTestResult.
+    const frame = {
+      dt,
+      intent,
+      testing,
+      hit: hit && { p: hit.p, yaw: hit.yaw, anchorYaw: hit.anchorYaw },
+      provisional: testing && !this.surveying ? hit.create?.() : null,
+    };
+    frames.push(frame);
+    if (frames.reduce((ms, f) => ms + f.dt, 0) > 250) this.interrupt();
     const objects = this.objects();
     const marker = this.ready && hit && [...hit.p, this.surveying ? 0.042 : 0.139];
     const reads = views.map((v) =>
       this.renderer.draw({ ...v, objects, light, rays, hit: marker, blank: !this.ready }),
     );
-    if (busy) {
-      this.waited += dt;
-      if (this.checking && (!hit || distance(this.checking, hit.p) > 0.035)) this.missed = true;
-      if (this.waited > 250) this.interrupt();
-      return Promise.all(reads).then((results) => {
-        if (epoch === this.epoch && results.some((r) => !r.healthy)) this.interrupt();
-      });
-    }
-    this.busy = true;
-    this.waited = 0;
-    this.checking = hit?.p;
-    this.missed = false;
+    return Promise.all(reads).then((results) => {
+      if (this.epoch !== epoch) return;
+      if (results.some((r) => !r.healthy)) {
+        this.interrupt();
+        return;
+      }
+      frame.id = results.every((r) => r.id === results[0].id) ? results[0].id : 0;
+      frame.supported = results.every((r) => r.supported);
+      // Process ordinary observations in submission order. A tap must also
+      // survive every newer submission, regardless of mapAsync completion order.
+      while (this.epoch === epoch && frames[0]?.id !== undefined) {
+        if (frames[0].intent && frames.some((f) => f.id === undefined)) return;
+        const batch = frames.splice(0, frames[0].intent ? frames.length : 1);
+        this.accept(batch);
+      }
+    });
+  }
+  accept(batch) {
+    const { w, phase, eye } = this;
+    const { intent, hit, testing, provisional } = batch[0];
     const release = () => provisional?.then((a) => a?.delete());
-    return Promise.all(reads).then(
-      (results) => {
-        if (this.epoch !== epoch) {
-          release();
-          return;
-        }
-        this.busy = false;
-        const valid = results.every((r) => r.healthy);
-        if (!valid) {
-          release();
-          this.interrupt();
-          return;
-        }
-        w.tick(dt + this.waited);
-        if (phase !== this.phase) {
-          release();
-          this.invalidate();
-          this.update();
-          return;
-        }
-        // Keep only coordinates across XR frames, never an XRHitTestResult.
-        const next = !this.missed && hit && results.every((r) => r.supported) ? { p: hit.p } : null;
-        this.target =
-          next && this.lastHit && distance(next.p, this.lastHit.p) < 0.035 ? next : null;
-        this.lastHit = next;
-        const id = results[0].id;
-        this.id = id && id === this.lastID && results.every((r) => r.id === id) ? id : 0;
-        this.lastID = results.every((r) => r.id === id) ? id : 0;
-        if (intent) {
-          this.pending = null;
-          if (intent.p && testing && this.target) {
-            if (this.surveying) {
-              const repair = this.manual;
-              if (!w.mark(...hit.p, ...eye))
-                this.notice = 'Marks did not fit. Retry A, B, C with unequal spacing.';
-              if (repair && !this.manual) this.xr.rebuild = true;
-              this.target = this.lastHit = null;
-            } else {
-              const key = w.place(
-                ...hit.p,
-                hit.yaw,
-                hit.anchorYaw,
-                this.moving ? this.index : this.count,
-              );
-              if (key) {
-                this.index = this.moving ? this.index : this.count - 1;
-                this.moving = false;
-                this.target = this.lastHit = null;
-                this.xr.release(false);
-                this.xr.attach(key, provisional);
-              } else {
-                release();
-                this.notice = 'Choose a clear spot closer to home, away from other chests.';
-              }
-            }
+    const id = batch.every((f) => f.id === batch[0].id) ? batch[0].id : 0;
+    this.id = id && id === this.lastID ? id : 0;
+    this.lastID = id;
+    if (intent?.id && this.id !== intent.id) {
+      this.pending = null;
+      this.update();
+      return;
+    }
+    w.tick(batch.reduce((ms, f) => ms + f.dt, 0));
+    if (phase !== this.phase) {
+      release();
+      this.invalidate();
+      this.update();
+      return;
+    }
+    const next =
+      hit && batch.every((f) => f.supported && f.hit && distance(hit.p, f.hit.p) < 0.035)
+        ? { p: hit.p }
+        : null;
+    this.target = next && this.lastHit && distance(next.p, this.lastHit.p) < 0.035 ? next : null;
+    this.lastHit = next;
+    if (intent) {
+      this.pending = null;
+      if (intent.p && testing && this.target) {
+        if (this.surveying) {
+          const repair = this.manual;
+          if (!w.mark(...hit.p, ...eye))
+            this.notice = 'Marks did not fit. Retry A, B, C with unequal spacing.';
+          if (repair && !this.manual) this.xr.rebuild = true;
+          this.target = this.lastHit = null;
+        } else {
+          const key = w.place(
+            ...hit.p,
+            hit.yaw,
+            hit.anchorYaw,
+            this.moving ? this.index : this.count,
+          );
+          if (key) {
+            this.index = this.moving ? this.index : this.count - 1;
+            this.moving = false;
+            this.target = this.lastHit = null;
+            this.xr.release(false);
+            this.xr.attach(key, provisional);
           } else {
             release();
-            if (intent.id && this.id === intent.id && w.collect(intent.id, ...eye)) {
-              this.invalidate();
-              navigator.vibrate?.(24);
-            }
+            this.notice = 'Choose a clear spot closer to home, away from other chests.';
           }
         }
-        this.update();
-      },
-      (err) => {
+      } else {
         release();
-        throw err;
-      },
-    );
+        if (intent.id && this.id === intent.id && w.collect(intent.id, ...eye)) {
+          this.invalidate();
+          navigator.vibrate?.(24);
+        }
+      }
+    }
+    this.update();
   }
 }

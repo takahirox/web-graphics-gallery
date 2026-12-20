@@ -223,7 +223,7 @@ export function installXR() {
           let d = floor
             ? (distance * Math.sin(el)) / (Math.sin(el) + Math.cos(el) * ((j + 0.5) / height - 0.5))
             : 3.2;
-          if (f.depth === 'near' || (f.depth === 'partial' && k < 64)) d = 0.42;
+          if (f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64))) d = 0.42;
           if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
           data[j * width + k] = integer ? Math.round(d * 1000) : d;
         }
@@ -350,6 +350,11 @@ export async function exerciseXR(page) {
     await begin();
     const session = f.session,
       space = f.space;
+    async function overlay(phase) {
+      check(g.phase === phase && g.ready, 'overlay ' + phase);
+      await window.checkOverlay();
+      check(g.xr.session === session && g.phase === phase, 'progress tap ended ' + phase);
+    }
     const points = [
       [0, 0, 0],
       [1.8, 0, 0],
@@ -368,12 +373,14 @@ export async function exerciseXR(page) {
     f.wall = true;
     await step(9);
     check(!g.target, 'vertical hit');
+    await overlay('survey');
     f.wall = false;
     await survey();
     check(g.phase === 'hide', 'survey');
     await confirm(points[0]);
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
+    await overlay('hide');
     await click();
     check(g.phase === 'pass', 'pass');
     f.nullPose = true;
@@ -395,6 +402,42 @@ export async function exerciseXR(page) {
     await step(9);
     const full = await f.read();
     check(full.left > 300 && full.right > 300 && g.id === 1, 'visible geometry');
+    await overlay('seek');
+    // Submit another XR callback before either real GPU readback is delivered.
+    // Release in both orders, including the stale, visible pick arriving first.
+    async function overlap(depth, reverse) {
+      const time = w.status(6);
+      await click();
+      const draw = g.renderer.draw;
+      const reads = [];
+      g.renderer.draw = (args) => {
+        const result = draw.call(g.renderer, args);
+        return new Promise((resolve) => reads.push(() => resolve(result)));
+      };
+      const first = step();
+      f.depth = depth;
+      const second = step();
+      g.renderer.draw = draw;
+      if (depth !== 'far') await dark();
+      const frames = [first, second];
+      for (const [i, index] of (reverse ? [1, 0] : [0, 1]).entries()) {
+        reads[index]();
+        await frames[index];
+        if (i === 1 && depth === 'far') {
+          check(g.phase === 'open' && w.status(5) === 1 && w.status(6) === time + 60, 'valid pick');
+          return;
+        }
+        check(g.phase === 'seek' && !w.status(5) && w.status(6) === time, 'stale pick ' + depth);
+      }
+      check(!g.pending && !g.id && g.ready === (depth === 'near'), 'overlap ' + depth);
+      f.depth = 'far';
+      await step(8);
+      check(g.ready && g.id === 1, 'fresh pick after ' + depth);
+    }
+    for (const depth of ['invalid', 'near']) {
+      await overlap(depth, false);
+      await overlap(depth, true);
+    }
     f.depth = 'near';
     await click();
     await step(2);
@@ -408,6 +451,28 @@ export async function exerciseXR(page) {
     await step(2);
     const reprojection = await f.read();
     check(reprojection.right < partial.right * 0.3 && !g.id, 'depth camera reprojection');
+    // Same physical edge at 0.42 m, focal length 104 px. Moving the sensor
+    // right by this baseline shifts the edge 40 pixels in the sensor image.
+    for (const edge of [80, 40]) {
+      f.offset = ((80 - edge) * 0.42) / 104;
+      f.depth = 'far';
+      await step(3);
+      check(g.id === 1, 'clear displaced view');
+      await click();
+      f.edge = edge;
+      f.depth = 'partial';
+      await step(3);
+      await dark();
+      check(!g.id && !w.status(5) && g.phase === 'seek', 'displaced blocker ' + edge);
+    }
+    f.edge = 24;
+    await step(2);
+    const displacedPartial = await f.read();
+    check(
+      !displacedPartial.left && displacedPartial.right > 200 && !g.id,
+      'displaced partial silhouette',
+    );
+    f.edge = 64;
     f.offset = 0;
     f.shift = -0.17;
     await step(2);
@@ -423,8 +488,7 @@ export async function exerciseXR(page) {
     f.distance = 0.85;
     await step(9);
     check(g.id === 1, 'first selection');
-    await click();
-    await step();
+    await overlap('far', true);
     check(g.phase === 'open' && w.status(5) === 1, 'first collect');
     f.depth = 'near';
     await step(31);
@@ -463,6 +527,31 @@ export async function exerciseXR(page) {
     await step(8);
     await interrupt('age', 250, 0);
     await interrupt('drift', 0.12, 0);
+    const beforeJitter = w.status(6);
+    f.lostAnchor = true;
+    await step(2);
+    f.lostAnchor = false;
+    for (let i = 0; i < 12; i++) {
+      f.drift = i % 2 ? -0.054 : 0.054;
+      await step();
+      await dark();
+      g.action();
+      check(
+        !g.ready &&
+          !g.id &&
+          !g.pending &&
+          !g.objects().length &&
+          w.status(6) === beforeJitter &&
+          w.status(5) === 1,
+        'oscillating anchor',
+      );
+    }
+    f.drift = 0;
+    await step(4);
+    await dark();
+    check(!g.ready && w.status(6) === beforeJitter, 'premature anchor recovery');
+    await step(4);
+    check(g.ready && g.id === 2 && w.status(6) > beforeJitter, 'settled anchor');
     // An outstanding GPU pick cannot survive even a very short visibility loss.
     await click();
     const pending = step();
@@ -528,6 +617,18 @@ export async function exerciseXR(page) {
     f.focus = [0.8, 0, 0];
     await step(9);
     check(g.id === 2 && w.status(5) === 1, 'GPU depth');
+    // Repeat the displaced blocker with integer GPU depth, a rotated
+    // reference space and an eight-texel crop in the UV transform.
+    f.offset = (40 * 0.42) / 104;
+    f.shift = -8 / 128;
+    f.edge = 32;
+    f.depth = 'partial';
+    await click();
+    await step(2);
+    await dark();
+    check(!g.id && w.status(5) === 1 && g.phase === 'seek', 'GPU displaced blocker');
+    f.offset = f.shift = 0;
+    f.edge = 64;
     f.depth = 'near';
     await step(2);
     await dark();
@@ -647,6 +748,15 @@ export async function exerciseXR(page) {
     await g.device.lost;
     await new Promise(requestAnimationFrame);
     check(g.lost && !g.xr.session && f.cancels === 9, 'device loss');
-    return { full, partial, reprojection, error, withoutDepth, ends: f.ends, deletes: f.deletes };
+    return {
+      full,
+      partial,
+      reprojection,
+      displacedPartial,
+      error,
+      withoutDepth,
+      ends: f.ends,
+      deletes: f.deletes,
+    };
   });
 }

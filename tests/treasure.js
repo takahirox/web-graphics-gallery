@@ -44,6 +44,38 @@ async function tab() {
   });
   return p;
 }
+async function checkLayout(p) {
+  const { width, height } = p.viewportSize();
+  const issues = await p.evaluate(() => {
+    const list = [...document.querySelectorAll('button, strong, #mode, #tip, #aim')].filter(
+      (el) => el.offsetHeight > 0,
+    );
+    const issues = [];
+    for (const [index, a] of list.entries()) {
+      const box = a.getBoundingClientRect();
+      if (
+        box.bottom > innerHeight ||
+        box.right > innerWidth ||
+        box.left < 0 ||
+        box.top < 0 ||
+        (a.tagName === 'BUTTON' && (box.width < 44 || box.height < 44))
+      )
+        issues.push(a.id);
+      for (const b of list.slice(index + 1)) {
+        const other = b.getBoundingClientRect();
+        if (
+          other.bottom > box.top &&
+          other.left < box.right &&
+          other.top < box.bottom &&
+          other.right > box.left
+        )
+          issues.push(a.id + ' overlaps ' + b.id);
+      }
+    }
+    return issues;
+  });
+  assert.deepEqual(issues, [], 'layout at ' + width + ' × ' + height + ' ' + issues.join());
+}
 async function play() {
   const p = await tab();
   await p.addInitScript(() => Object.defineProperty(window, 'XRGPUBinding', { value: undefined }));
@@ -135,35 +167,7 @@ async function play() {
     [1200, 760],
   ]) {
     await p.setViewportSize({ width, height });
-    const issues = await p.evaluate(() => {
-      const list = [...document.querySelectorAll('button, strong, #mode, #tip, #aim')].filter(
-        (el) => el.offsetHeight > 0,
-      );
-      const issues = [];
-      for (const [index, a] of list.entries()) {
-        const box = a.getBoundingClientRect();
-        if (
-          box.bottom > innerHeight ||
-          box.right > innerWidth ||
-          box.left < 0 ||
-          box.top < 0 ||
-          (a.tagName === 'BUTTON' && (box.width < 44 || box.height < 44))
-        )
-          issues.push(a.id);
-        for (const b of list.slice(index + 1)) {
-          const other = b.getBoundingClientRect();
-          if (
-            other.bottom > box.top &&
-            other.left < box.right &&
-            other.top < box.bottom &&
-            other.right > box.left
-          )
-            issues.push(a.id + ' overlaps ' + b.id);
-        }
-      }
-      return issues;
-    });
-    assert.deepEqual(issues, [], 'layout at ' + width + ' × ' + height + ' ' + issues.join());
+    await checkLayout(p);
   }
   await tap('exit');
   await p.close();
@@ -272,6 +276,21 @@ try {
   await xr.addInitScript(installXR);
   await xr.goto(route);
   await xr.waitForSelector('#ar:enabled');
+  await xr.exposeFunction('checkOverlay', async () => {
+    for (const [width, height] of [
+      [320, 640],
+      [760, 370],
+      [390, 800],
+    ]) {
+      await xr.setViewportSize({ width, height });
+      await checkLayout(xr);
+      const box = await xr.locator('#progress').boundingBox();
+      assert.ok(
+        box && box.x < 55 && box.x + box.width > 55 && box.y < 32 && box.y + box.height > 32,
+      );
+      await xr.touchscreen.tap(55, 32);
+    }
+  });
   results.xr = await exerciseXR(xr);
   console.log(results.xr);
   await xr.close();
