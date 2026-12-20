@@ -63,8 +63,10 @@ collection distance still apply. No simulated room is drawn in AR.
 When the browser omits depth or exposes no usable format/API, this mode
 starts immediately. Otherwise, the projection layer stays blank during a
 bounded startup check. To lock in occlusion, one frame must pass the
-distributed depth checks in every view and cover the aim point and all
-25 pixels of the central picking aperture. No surface hit is needed.
+distributed depth checks in every view and cover the projected placement
+ray and all 25 pixels of the central picking aperture. These can differ
+with an asymmetric projection. Map both through the depth camera's own
+projection. Without a surface hit, probe the viewer's forward direction.
 If no frame qualifies in three seconds of tracked frame time, the session
 proceeds without sampling depth. The decision holds until session end,
 including replay. Once depth is established, local gaps block affected
@@ -110,11 +112,14 @@ world-to-local mapping M. [The session driver](site/xr.js) owns XR objects.
   After recovery, compare consecutive poses using the same limits.
   Loss of any relevant anchor pauses all active play to avoid leaking which
   object was lost. Keep at most one pending request per chest. If creation
-  fails, retry from the current mapping after 100 ms, then 200 ms, then
-  every 400 ms until successful or released. Resume only after tracked
-  poses stabilize. Collected objects stop participating after their
-  animation. Without anchors, use M C and the runtime's stable local
-  tracking. Unreported drift remains possible.
+  fails, retry from the current mapping after delays of 100, 200 and
+  400 ms. After three failed retries or three seconds without creation,
+  that chest uses M C and stable local tracking, as it does when anchors
+  are unavailable. Discard late results. Retain all established anchors
+  and require their poses and the viewer to stabilize before resuming.
+  Re-registration validates the landmarks before rebuilding the mappings.
+  Collected objects stop participating after their animation. Unreported
+  drift remains possible.
 * A [reset transform](https://www.w3.org/TR/webxr/#xrreferencespaceevent-interface)
   D gives the new origin in old coordinates, so M becomes D⁻¹ M. Only finite,
   right-handed rigid transforms preserving gravity (up cosine above 0.9999)

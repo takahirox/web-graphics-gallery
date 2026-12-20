@@ -16,6 +16,7 @@ struct Frame {
   objects: array<Object, 6>,
   reproject: f32,
   probing: f32,
+  aim: vec4f, // world-space hit point or viewer forward direction
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
@@ -29,14 +30,17 @@ const maxDepth = 12.;
 fn solve(a:vec2f, b:vec2f, v:vec2f) -> vec2f {
   return vec2f(b.y*v.x-b.x*v.y,a.x*v.y-a.y*v.x)/(a.x*b.y-a.y*b.x);
 }
+fn unproject(p:mat4x4f, uv:vec2f, d:f32) -> vec3f {
+  let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+  let xy=solve(p[0].xy,p[1].xy,(ndc+p[2].xy)*d);
+  return vec3f(xy,-d);
+}
 fn viewerPoint(tex:vec2f, d:f32) -> vec3f {
   let a=f.alignment;
   let uv=solve(a[0].xy,a[1].xy,tex-a[3].xy);
-  let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
-  let p=f.sensorProjection;
-  let xy=solve(p[0].xy,p[1].xy,(ndc+p[2].xy)*d);
+  let point=unproject(f.sensorProjection,uv,d);
   // Invert the rigid sensor view before applying the current eye transform.
-  let world=transpose(f.sensorView)*vec4f(vec3f(xy,-d)-f.sensorView[3].xyz,0.);
+  let world=transpose(f.sensorView)*vec4f(point-f.sensorView[3].xyz,0.);
   return (f.view*vec4f(world.xyz,1.)).xyz;
 }
 // A blocker and a distant fragment on the same viewer ray can project to
@@ -109,12 +113,26 @@ fn viewerDepthAt(uv:vec2f) -> f32 {
   return bitcast<f32>(~bits);
 }
 fn covered(uv:vec2f) -> bool {
-  return depthAt(uv)>0. && (f.reproject==0. || viewerDepthAt(uv)>0.);
+  if !all(uv>=vec2f(0)) || !all(uv<vec2f(1)) {return false;}
+  // Even co-located cameras can have different projections. A displaced
+  // sensor also needs the measured distance to account for parallax.
+  var point=unproject(f.projection,uv,1.);
+  if f.reproject!=0. {
+    let d=viewerDepthAt(uv);
+    if !(d>0.) {return false;}
+    let world=transpose(f.view)*vec4f(point*d-f.view[3].xyz,0.);
+    point=(f.sensorView*vec4f(world.xyz,1.)).xyz;
+  }
+  let clip=f.sensorProjection*vec4f(point,1.);
+  if !(clip.w>0.) {return false;}
+  let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
+  return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && depthAt(sensorUV)>0.;
 }
 // Probe the aim ray and the same 5×5 pixel centers used for picking.
 // Startup doesn't require a surface hit or a particular viewing angle.
 fn aimCovered() -> bool {
-  if !covered(vec2f(0.5)) {return false;}
+  let clip=f.projection*(f.view*f.aim);
+  if !(clip.w>0.) || !covered(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5) {return false;}
   let size=f.viewport.zw;
   let center=floor(size*0.5)+0.5;
   for(var y=-2;y<=2;y++){

@@ -221,6 +221,7 @@ export function installXR() {
         z + distance * Math.cos(el),
       ]);
       const projectionMatrix = [1.625, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.001, -1, 0, 0, -0.035, 0];
+      projectionMatrix[8] = f.viewShift ?? 0;
       f.view = {
         transform: transform(eye, f.origin[3] + (f.turn ?? 0), el, f.flipped),
         projectionMatrix,
@@ -251,7 +252,7 @@ export function installXR() {
               height,
               rawValueToMeters: integer ? 0.001 : 1,
               normDepthBufferFromNormView: { matrix: alignment },
-              projectionMatrix,
+              projectionMatrix: projectionMatrix.with(8, f.sensorShift ?? projectionMatrix[8]),
               transform: f.view.transform,
               timestamp: f.now - (f.age || 0),
             };
@@ -690,7 +691,7 @@ export async function exerciseXR(page) {
     async function interrupt(key, value, restore = false) {
       const time = w.status(6);
       f[key] = value;
-      await step(2);
+      await step(key === 'lostAnchor' ? 180 : 2);
       await dark();
       check(!g.ready && !g.objects().length && !g.id && !g.pending, 'pause ' + key);
       g.action();
@@ -1082,28 +1083,61 @@ export async function exerciseXR(page) {
     f.rejectAnchors = false;
     await step(25);
     check(g.ready && !g.manual && f.anchors.size === 1 && g.count === 1, 'retry reconstruction');
+    await click('repair');
+    await click('restart');
+    await survey();
+    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
+    await confirm(points[0]);
+    await waitForPose('unsettled creation', 99);
+    await waitForPose('reference pose settling', 4);
+    await step(3);
+    check(g.ready && !f.anchors.size && g.objects().length === 1, 'creation timeout');
+    const deleted = f.deletes;
+    resolveAnchor();
+    f.anchorDelay = null;
+    await step(2);
+    check(g.ready && !f.anchors.size && f.deletes === deleted + 1, 'discard late anchor');
     await f.session.end();
-    f.noAnchors = true;
     f.origin = [0, 0, 0, 0];
+    // The viewer's forward ray lands at column 56. With the opposite sensor
+    // shift, placement and center picking land at sensor columns 72 and 80.
+    const holes = { asymmetric: 52, sensorAim: 68, sensorPick: 76 };
+    async function referenceFallback(attempts) {
+      await step(10);
+      await dark();
+      check(!g.ready && !g.id && !g.objects().length, 'conceal during anchor retries');
+      await step(35);
+      const retries = f.rebuilds - attempts;
+      check(g.ready && !f.anchors.size && retries > 0 && retries <= 4, 'bounded anchor fallback');
+      await step(135);
+      check(g.ready && f.rebuilds === attempts + retries, 'stopped retrying rejected anchors');
+    }
     for (const reason of [
       'unsupported',
       'ungranted',
+      'rejectedAnchors',
       'missing',
       'invalid',
       'veto',
       'stripes',
       'patch',
       'shift',
+      ...Object.keys(holes),
     ]) {
       f.unsupported = reason === 'unsupported';
-      f.ungranted = reason === 'ungranted';
+      f.rejectAnchors = reason === 'rejectedAnchors';
+      f.noAnchors = !f.rejectAnchors;
+      f.ungranted = reason === 'ungranted' || f.rejectAnchors;
       f.behind = reason === 'veto' ? 0.1 : 0;
       f.offset = reason === 'stripes' ? 0.05 : 0;
-      f.patch = reason === 'veto' ? 5 : reason === 'patch' ? 60 : undefined;
+      f.viewShift = holes[reason] ? 0.125 : 0;
+      f.sensorShift = reason.startsWith('sensor') ? -0.125 : undefined;
+      f.patch = reason === 'veto' ? 5 : reason === 'patch' ? 60 : holes[reason];
       f.shift = reason === 'shift' ? 0.52 : 0;
-      f.depth = ['patch', 'shift'].includes(reason) ? 'floor' : reason;
+      f.depth = holes[reason] || ['patch', 'shift'].includes(reason) ? 'floor' : reason;
       f.focus = points[0];
       const before = f.depthReads;
+      f.noHit = reason === 'sensorAim';
       await begin();
       const original = f.session;
       if (f.unsupported || f.ungranted) {
@@ -1121,10 +1155,13 @@ export async function exerciseXR(page) {
         'no-depth explanation ' + reason,
       );
       const reads = f.depthReads;
+      f.noHit = false;
       f.offset = 0;
       f.behind = 0;
       await survey(points, f.unsupported);
+      const beforePlacement = f.rebuilds;
       await confirm(points[0], f.unsupported);
+      if (f.rejectAnchors) await referenceFallback(beforePlacement);
       await click();
       await step(2);
       await dark();
@@ -1160,9 +1197,17 @@ export async function exerciseXR(page) {
       await dark();
       check(g.manual && !g.objects().length, 'manual recovery without depth');
       f.noHit = false;
+      const beforeRepair = f.rebuilds;
       await survey();
       f.depth = 'near';
       f.focus = points[0];
+      if (f.rejectAnchors) {
+        await referenceFallback(beforeRepair);
+        check(
+          !g.manual && [0, 1, 2, 3].every((j) => Math.abs(w.item(0, j) - next[j]) < 0.001),
+          'preserve registered pose without anchors',
+        );
+      }
       await step(9);
       check(g.id === 1 && original === g.xr.session, 'relocalized no-depth session');
       if (f.unsupported)
@@ -1182,6 +1227,24 @@ export async function exerciseXR(page) {
       f.origin = [0, 0, 0, 0];
     }
     f.ungranted = f.unsupported = false;
+    // Valid asymmetric coverage must still enable depth. A raw sensor hole
+    // at the viewer's aim UV is harmless when the projections differ.
+    for (const sensorShift of [0.125, -0.125]) {
+      f.viewShift = 0.125;
+      f.sensorShift = sensorShift;
+      f.patch = sensorShift < 0 ? 52 : undefined;
+      f.depth = 'floor';
+      f.noHit = true;
+      await begin();
+      await step(2);
+      check(g.xr.depthMode === 'enabled', 'asymmetric startup without a surface hit');
+      f.noHit = false;
+      await confirm(points[0]);
+      check(g.xr.depthMode === 'enabled' && w.status(3) === 1, 'asymmetric calibration');
+      await f.session.end();
+    }
+    f.viewShift = f.sensorShift = 0;
+    f.patch = undefined;
     f.depth = 'missing';
     await begin();
     await step(99);
@@ -1236,7 +1299,7 @@ export async function exerciseXR(page) {
     g.device.destroy();
     await g.device.lost;
     await new Promise(requestAnimationFrame);
-    check(g.lost && !g.xr.session && f.cancels === 15, 'device loss');
+    check(g.lost && !g.xr.session && f.cancels === f.ends - 1, 'device loss');
     return {
       reticle,
       full,

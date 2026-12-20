@@ -9,6 +9,7 @@ const safe = (fn) => {
   }
 };
 const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
+const retryDelays = [100, 200, 400];
 const xyz = (p) => [p.x, p.y, p.z];
 const yaw = (m) => Math.atan2(m[8], m[10]);
 export const distance = (a, b) => Math.hypot(...a.slice(0, 3).map((v, i) => v - b[i]));
@@ -217,10 +218,14 @@ export class Immersion {
     this.cleanup(message);
     if (s) await safe(() => s.end())?.catch(() => {});
   }
-  attach(key, promise, delay = 100) {
+  attach(key, promise, previous) {
     // Only a settled failure schedules a retry. The entry also identifies
     // this request if alignment or replay reuses the same chest key.
-    const entry = { anchor: null, retryAt: Infinity, delay };
+    const entry = {
+      attempt: previous ? previous.attempt + 1 : 0,
+      deadline: previous?.deadline ?? this.last + 3000,
+      retryAt: Infinity,
+    };
     this.anchors.set(key, entry);
     promise.then((a) => {
       if (this.anchors.get(key) !== entry) {
@@ -228,7 +233,9 @@ export class Immersion {
         return;
       }
       if (a) entry.anchor = a;
-      else entry.retryAt = this.last + delay;
+      else if (entry.attempt < retryDelays.length)
+        entry.retryAt = this.last + retryDelays[entry.attempt];
+      else this.anchors.set(key, { referenceOnly: true });
     });
   }
   trackAnchors(frame) {
@@ -240,7 +247,26 @@ export class Immersion {
       const key = g.w.item(i, 4);
       if (!g.active(key)) continue;
       const entry = this.anchors.get(key);
-      if ((!entry || this.last >= entry.retryAt) && frame.createAnchor && window.XRRigidTransform) {
+      if (entry?.referenceOnly) continue;
+      const anchor = entry?.anchor;
+      if (anchor) {
+        const transform =
+          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
+          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
+        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix)))
+          tracked = false;
+        continue;
+      }
+      // Only creation can fall back to the validated local mapping.
+      // Replacing the entry also retires any late creation result.
+      const create = !entry || this.last >= entry.retryAt;
+      const expired = entry && this.last >= entry.deadline;
+      if (expired || (create && (!frame.createAnchor || !window.XRRigidTransform))) {
+        this.anchors.set(key, { referenceOnly: true });
+        continue;
+      }
+      tracked = false;
+      if (create) {
         const [x, y, z, a] = [0, 1, 2, 6].map((j) => g.w.item(i, j));
         const transform = new XRRigidTransform(
           { x, y, z },
@@ -249,16 +275,9 @@ export class Immersion {
         this.attach(
           key,
           requestAnchor(() => frame.createAnchor(transform, space)),
-          entry ? Math.min(400, entry.delay * 2) : 100,
+          entry,
         );
       }
-      const anchor = entry?.anchor;
-      const transform =
-        anchor &&
-        (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
-        safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
-      if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix)))
-        tracked = false;
     }
     return tracked;
   }
@@ -356,8 +375,14 @@ export class Immersion {
       this.probeMs += dt;
       this.pendingProbes++;
       g.renderer.resetHealth();
+      // The hit source follows viewer-space -Z, which need not project to
+      // the middle of an XRView. Use the hit for per-eye parallax if present.
+      const hit = safe(() => pose(frame.getHitTestResults(source)[0]?.getPose(space)));
+      const aim = hit
+        ? [...xyz(hit.position), 1]
+        : [-devicePose.matrix[8], -devicePose.matrix[9], -devicePose.matrix[10], 0];
       const reads = views.map((v) =>
-        g.renderer.draw({ ...v, blank: true, probing: true, light: this.light, rays: 2 }),
+        g.renderer.draw({ ...v, blank: true, aim, light: this.light, rays: 2 }),
       );
       return Promise.all(reads).then((results) => {
         if (s !== this.session || epoch !== g.epoch || this.depthMode !== 'probing') return;
