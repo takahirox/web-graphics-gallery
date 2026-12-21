@@ -113,7 +113,26 @@ async function play(landscape = false) {
   };
   await shot('portrait');
   await tap('preview');
+  await p.waitForFunction(() => !!g.target);
+  // Keep the validated ring on screen past the XR freshness window.
+  // The next draw validates the tap and can itself be slow on SwiftShader.
+  await p.evaluate(() => {
+    const draw = g.renderer.draw;
+    g.renderer.draw = async function (args) {
+      const result = await draw.call(this, args);
+      if (!window.resumePreview) {
+        await new Promise((resolve) => (window.resumePreview = resolve));
+      } else {
+        this.draw = draw;
+        await new Promise((resolve) => setTimeout(resolve, 270));
+      }
+      return result;
+    };
+  });
+  await p.waitForFunction(() => window.resumePreview && performance.now() - g.target.seen > 250);
   await tap();
+  assert.ok(await p.evaluate(() => !!g.pending), 'enabled preview tap was dropped');
+  await p.evaluate(() => window.resumePreview());
   await p.waitForFunction(() => g.count === 1);
   await shot('placing');
   await tap('move');

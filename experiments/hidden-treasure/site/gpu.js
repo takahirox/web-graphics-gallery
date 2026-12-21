@@ -215,6 +215,7 @@ export class Renderer {
     rays,
     blank = false,
     placing = false,
+    requireClearance = false,
     probing = false,
     read = true,
     profile = false,
@@ -286,7 +287,7 @@ export class Renderer {
       history.time = time;
     }
     u[149] = Number(probing);
-    u[151] = Number(placing);
+    u[151] = requireClearance ? 2 : Number(placing);
     u.set(camera.projection);
     u.set(camera.view, 16);
     u.set(depth?.projection ?? camera.projection, 32);
@@ -394,6 +395,8 @@ export class Renderer {
       const result = {
         id,
         healthy: !!a[320],
+        corroborated: a[321] >= 2,
+        clearCenter: a[321] === 3,
         supported: !!a[321] && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
         gpu: timed ? Number(times[1] - times[0]) / 1e6 : null,
       };

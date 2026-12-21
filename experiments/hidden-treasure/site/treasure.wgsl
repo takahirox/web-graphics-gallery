@@ -20,7 +20,7 @@ struct Frame {
   reproject: f32,
   probing: f32,
   hasHistory: f32,
-  placing: f32,
+  placing: f32, // 2 requires positive clearance of a known blocker
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
@@ -168,6 +168,7 @@ fn footprintPoint(j:i32) -> vec3f {
 }
 // A runtime hit supplies support. Use raw, valid measurements for a
 // foreground veto, without letting holes erode the entire footprint.
+// -1 foreground, 0 unknown, 1 distant, 2 consistent with the hit.
 fn supportEvidence(p:vec3f) -> i32 {
   var evidence=0;
   let sensorPoint=f.mapping.sensorView*vec4f(p,1.);
@@ -181,7 +182,7 @@ fn supportEvidence(p:vec3f) -> i32 {
       let d=f32(textureLoad(sensor,q,0).r)*f.sun.w;
       if d>minDepth && d<maxDepth {
         if d+0.10 < -sensorPoint.z {return -1;}
-        if d > -sensorPoint.z+0.30 {evidence=1;}
+        evidence=select(2,1,d > -sensorPoint.z+0.30);
       }
     }
   }
@@ -245,20 +246,28 @@ fn inspect(){
   if f.placing!=0. {health[0]=usable;}
   else {health[0] &= usable;}
   var supported = f.hit.w>0.;
+  var consistent=0;
+  var clearCenter=false;
   if supported {
     var blocked=0;
     var distant=0;
     for(var j=0; j<9; j++){
       let evidence=supportEvidence(footprintPoint(j));
-      if evidence>0 {distant++;}
+      if evidence==1 {distant++;}
+      if evidence==2 {consistent++;}
+      if j==4 {clearCenter=evidence==2;}
       if evidence<0 {
         if j==4 {supported=false;}
         blocked++;
       }
     }
     supported=supported && blocked<3 && distant<6;
+    if f.placing==2. {supported=supported && usable!=0u && clearCenter;}
   }
-  health[1]=u32(supported);
+  // 0 veto, 1 hit alone, 2 corroborating footprint, 3 clear center.
+  var support=select(1u,2u,consistent>=3);
+  if clearCenter {support=3u;}
+  health[1]=select(0u,support,supported);
 }
 fn rotate(v:vec2f,a:f32)->vec2f{
   let c=cos(a);let s=sin(a);

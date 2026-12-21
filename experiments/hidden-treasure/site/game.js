@@ -44,7 +44,8 @@ export class Game {
     if (this.pending) this.metric('input dropped', 'state changed');
     this.discardAnchor();
     this.pending = this.aim = this.target = this.obstruction = null;
-    this.sequence = this.accepted = this.latestDepth = 0;
+    this.sequence = this.accepted = 0;
+    this.depthReads = new Map();
     this.id = this.lastID = 0;
     this.notice = '';
     this.frames = [];
@@ -115,7 +116,9 @@ export class Game {
       const now = performance.now();
       // The last validated hit enables the action, but the renderer has
       // already drawn the latest filtered aim while its read is in flight.
-      if (this.target && this.aim && now - this.target.seen <= 220) {
+      // The simulated room has no aging sensor data. Its next draw still
+      // checks the frozen pose, camera motion, clearance and visibility.
+      if (this.target && this.aim && (this.mode === 'preview' || now - this.target.seen <= 220)) {
         this.pending = { ...this.aim, tap: now };
       } else {
         this.metric('input dropped', 'expired');
@@ -180,8 +183,7 @@ export class Game {
         distance(candidate.p, pending.p) > 0.22 ||
         Math.abs(candidate.p[1] - pending.p[1]) > 0.085 ||
         distance(eye, pending.eye) > 0.18 ||
-        time - pending.time > 300 ||
-        now - pending.tap > 250;
+        (this.mode === 'ar' && (time - pending.time > 300 || now - pending.tap > 250));
       candidate = changed ? null : pending;
     }
     if (candidate && !w.clear_spot(...candidate.p, this.slot)) {
@@ -190,8 +192,8 @@ export class Game {
     }
     return candidate;
   }
-  // Freeze the displayed pose through one post-tap submission. Later
-  // observations may disprove it but never extend the placement wait.
+  // Freeze the displayed pose for validation. Later observations may
+  // disprove it but never extend the placement deadline.
   hide(input) {
     const { views, light, rays, create, time } = input;
     const { w, epoch, pending } = this;
@@ -207,27 +209,33 @@ export class Game {
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
     )
       candidate = null;
-    if (candidate && missing && this.obstruction && distance(candidate.p, this.obstruction) < 0.18)
-      candidate = null;
+    const atBlocker = () =>
+      candidate && this.obstruction && distance(candidate.p, this.obstruction) < 0.18;
+    if (missing && atBlocker()) candidate = null;
     this.aim = candidate;
     if (
       !candidate ||
       (this.target &&
         (distance(this.target.p, candidate.p) > 0.22 ||
           Math.abs(this.target.p[1] - candidate.p[1]) > 0.085 ||
-          time - this.target.time > 200))
+          (this.mode === 'ar' && time - this.target.time > 200)))
     ) {
       this.target = null;
       this.accepted = sequence - 1;
       if (pending && !candidate) this.drop('surface changed');
       this.update();
     }
-    // A gap in an enabled sensor can borrow recent support, but it can't
-    // outrank a depth read still in flight. Keep the tap frozen until that
-    // read settles, depth returns, or the usual freshness limits expire.
-    const gap = missing && !probing;
-    if (candidate && measured) this.latestDepth = sequence;
-    const waiting = gap && this.latestDepth > this.accepted;
+    // Missing or inconclusive depth must not outrank a pending veto.
+    // During negotiation a stalled first sample ages out with hit grace.
+    const earlierDepth = () => {
+      for (const [id, submitted] of this.depthReads) {
+        if (id > this.accepted && id < sequence && (!probing || time - submitted <= 200))
+          return true;
+      }
+      return false;
+    };
+    if (candidate && measured) this.depthReads.set(sequence, time);
+    const waiting = missing && earlierDepth();
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = true;
     if (tap && create) this.provisional = create(candidate);
@@ -239,6 +247,7 @@ export class Game {
         light,
         rays,
         placing: true,
+        requireClearance: measured && atBlocker(),
         probing,
         objects: missing && !probing ? [] : objects,
         hit: candidate && [...candidate.p, placementRadius],
@@ -253,25 +262,31 @@ export class Game {
     });
     return Promise.all(reads).then((results) => {
       if (this.epoch !== epoch) return;
+      this.depthReads.delete(sequence);
       this.covered = false;
-      if (probing && measured && results.every((r) => r.healthy)) this.xr.finishProbe(true);
-      const supported = results.every((r) => r.supported);
-      if (candidate && sequence > this.accepted && (!gap || !supported)) {
-        this.accepted = sequence;
+      const healthy = measured && results.every((r) => r.healthy);
+      if (probing && healthy) this.xr.finishProbe(true);
+      const clear = healthy && results.every((r) => r.clearCenter);
+      // An earlier read can also have found a blocker since this draw.
+      const obstructed = (measured || missing) && atBlocker();
+      const supported = results.every((r) => r.supported) && (!obstructed || clear);
+      const uncertain = supported && !results.every((r) => r.corroborated) && earlierDepth();
+      if (candidate && sequence > this.accepted && (!missing || probing || !supported)) {
+        // A provisional startup target can stay interactive without
+        // retiring an earlier sensor submission.
+        if (!supported || (!missing && !uncertain)) this.accepted = sequence;
         if (!supported) {
           this.metric('rejected', 'obstructed');
-          this.obstruction = candidate.p;
+          if (measured && !obstructed) this.obstruction = candidate.p;
           this.aim = this.target = null;
           if (this.pending) this.drop('obstructed');
         } else if (
           this.aim &&
-          (this.mode === 'preview' || candidate.time + 200 >= this.xr.last) &&
-          performance.now() - candidate.seen <= 220
+          (this.mode === 'preview' ||
+            (candidate.time + 200 >= this.xr.last && performance.now() - candidate.seen <= 220))
         ) {
-          if (!missing) {
-            this.lastDepth = time;
-            this.obstruction = null;
-          }
+          if (!missing) this.lastDepth = time;
+          if (obstructed && clear) this.obstruction = null;
           this.notice = '';
           this.target = candidate;
           if (!this.firstTarget) {
@@ -281,9 +296,14 @@ export class Game {
         }
       }
       if (tap && this.pending === pending) {
-        if (!supported || performance.now() - pending.tap > 250)
+        if (!supported || (this.mode === 'ar' && performance.now() - pending.tap > 250))
           this.drop('blocked or late');
-        else {
+        else if (uncertain) {
+          // A sensor buffer can turn out to contain only holes. Retry
+          // the frozen tap on a live frame within the original deadline.
+          this.discardAnchor();
+          pending.submitted = false;
+        } else {
           this.pending = null;
           const key = w.place(...pending.p, pending.yaw, pending.yaw, this.slot);
           if (key) {
