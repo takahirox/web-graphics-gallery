@@ -169,7 +169,7 @@ export class Immersion {
         if (!valid) {
           for (const [key, entry] of this.anchors) {
             entry.sample = null;
-            if (!entry.verified) {
+            if (!entry.verified && !entry.referenceOnly) {
               safe(() => entry.anchor?.delete());
               this.anchors.delete(key);
             }
@@ -295,11 +295,20 @@ export class Immersion {
       }
       if (g.unmapped) return false;
     }
+    // A collected or undo-only chest can be the sole correspondence for
+    // reference-only chests. It must agree for the entire settling window.
+    const source = g.w.status(3);
+    if (source && !g.active(source)) {
+      const t = observe(this.anchors.get(source).anchor);
+      if (!t || !g.w.track(source, ...xyz(t.position), yaw(t.matrix))) return false;
+    }
     for (let i = 0; i < g.count; i++) {
       const key = g.w.item(i, 4);
       if (!g.active(key)) continue;
       const entry = this.anchors.get(key);
-      if (entry?.referenceOnly) continue;
+      // Never create a replacement from a provisional mapping. A later
+      // correction would leave it pinned to the rejected coordinates.
+      if (entry?.referenceOnly || (source && !entry)) continue;
       if (entry?.anchor) {
         const t = observe(entry.anchor);
         if (t) {

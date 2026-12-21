@@ -44,7 +44,7 @@ export class Game {
     if (this.pending) this.metric('input dropped', 'state changed');
     this.discardAnchor();
     this.pending = this.aim = this.target = this.obstruction = null;
-    this.sequence = this.accepted = 0;
+    this.sequence = this.accepted = this.latestDepth = 0;
     this.id = this.lastID = 0;
     this.notice = '';
     this.frames = [];
@@ -113,10 +113,10 @@ export class Game {
     this.notice = '';
     if (this.aiming) {
       const now = performance.now();
-      if (this.target && now - this.target.seen <= 220) {
-        this.pending = { ...this.target, tap: now };
-        // Pre-tap reads cannot retire the new intent.
-        this.accepted = this.sequence;
+      // The last validated hit enables the action, but the renderer has
+      // already drawn the latest filtered aim while its read is in flight.
+      if (this.target && this.aim && now - this.target.seen <= 220) {
+        this.pending = { ...this.aim, tap: now };
       } else {
         this.metric('input dropped', 'expired');
         this.target = null;
@@ -222,7 +222,13 @@ export class Game {
       if (pending && !candidate) this.drop('surface changed');
       this.update();
     }
-    const tap = pending && candidate && !pending.submitted;
+    // A gap in an enabled sensor can borrow recent support, but it can't
+    // outrank a depth read still in flight. Keep the tap frozen until that
+    // read settles, depth returns, or the usual freshness limits expire.
+    const gap = missing && !probing;
+    if (candidate && measured) this.latestDepth = sequence;
+    const waiting = gap && this.latestDepth > this.accepted;
+    const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = true;
     if (tap && create) this.provisional = create(candidate);
     const objects = this.objects();
@@ -249,14 +255,16 @@ export class Game {
       if (this.epoch !== epoch) return;
       this.covered = false;
       if (probing && measured && results.every((r) => r.healthy)) this.xr.finishProbe(true);
-      if (candidate && sequence > this.accepted) {
+      const supported = results.every((r) => r.supported);
+      if (candidate && sequence > this.accepted && (!gap || !supported)) {
         this.accepted = sequence;
-        if (!results.every((r) => r.supported)) {
+        if (!supported) {
           this.metric('rejected', 'obstructed');
           this.obstruction = candidate.p;
           this.aim = this.target = null;
           if (this.pending) this.drop('obstructed');
         } else if (
+          this.aim &&
           (this.mode === 'preview' || candidate.time + 200 >= this.xr.last) &&
           performance.now() - candidate.seen <= 220
         ) {
@@ -273,7 +281,7 @@ export class Game {
         }
       }
       if (tap && this.pending === pending) {
-        if (!results.every((r) => r.supported) || performance.now() - pending.tap > 250)
+        if (!supported || performance.now() - pending.tap > 250)
           this.drop('blocked or late');
         else {
           this.pending = null;

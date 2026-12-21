@@ -66,6 +66,7 @@ struct Round {
     undo: Option<Vec<Chest>>,
     serial: u32,
     unmapped: bool,
+    recovery_source: Option<u32>,
     stable: u32,
     settle: f32,
     elapsed: f32,
@@ -74,6 +75,11 @@ struct Round {
 }
 impl Round {
     fn pause(&mut self) {
+        // An interrupted recovery must acquire a new correspondence. The
+        // tentative map is not a trusted basis for future anchor checks.
+        if self.recovery_source.take().is_some() {
+            self.unmapped = true;
+        }
         self.stable = 0;
         self.settle = 0.;
         for c in self.items.iter_mut().chain(self.undo.iter_mut().flatten()) {
@@ -97,6 +103,9 @@ impl Round {
                 self.settle += dt;
             }
             self.stable = self.stable.saturating_add(1);
+            if self.ready() {
+                self.recovery_source = None;
+            }
             return;
         }
         match self.phase {
@@ -135,7 +144,7 @@ impl Round {
         }
     }
     // A surviving, previously tracked rigid anchor supplies translation and
-    // yaw. All active anchors must still agree throughout the recovery window.
+    // yaw. Keep checking that source and all active anchors until settled.
     fn relocalize(&mut self, key: u32, anchor: Pose) -> bool {
         if !self.unmapped || !anchor.valid() {
             return false;
@@ -151,6 +160,7 @@ impl Round {
         self.map = anchor.then(c.offset).then(c.world.inverse());
         self.unmapped = false;
         self.pause();
+        self.recovery_source = Some(key);
         true
     }
     fn hiding(&self) -> bool {
@@ -189,7 +199,12 @@ impl Round {
     }
     fn anchor(&mut self, key: u32, a: Pose) -> bool {
         let ready = self.ready();
-        let Some(c) = self.items.iter_mut().find(|c| c.key == key) else {
+        let Some(c) = self
+            .items
+            .iter_mut()
+            .chain(self.undo.iter_mut().flatten())
+            .find(|c| c.key == key)
+        else {
             return false;
         };
         let expected = self.map.then(c.world);
@@ -323,6 +338,7 @@ pub fn status(i: u32) -> u32 {
         0 => g.phase as u32,
         1 => g.ready() as u32,
         2 => g.unmapped as u32,
+        3 => g.recovery_source.unwrap_or(0),
         4 => g.items.len() as u32,
         5 => g.items.iter().filter(|c| c.found).count() as u32,
         6 => g.elapsed as u32,
