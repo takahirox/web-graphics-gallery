@@ -14,30 +14,47 @@
   "measurements": [
     {
       "rays": 0,
-      "interval": 33.304166666666696,
-      "fps": 30.02627298886523,
-      "cpu": 0.12083337704340617,
-      "gpu": 25.429116374999992,
+      "interval": 49.99166666666675,
+      "fps": 20.003333888981462,
+      "cpu": 0.07500000794728597,
+      "gpu": 36.4016875,
       "medianDeltaMs": 0
     },
     {
       "rays": 2,
-      "interval": 33.35416666666668,
-      "fps": 29.981261711430346,
-      "cpu": 0.13333332538604736,
-      "gpu": 26.080014000000002,
-      "medianDeltaMs": 0.5660424999999982
+      "interval": 50.01666666666665,
+      "fps": 19.99333555481507,
+      "cpu": 0.09166665871938069,
+      "gpu": 37.137897625,
+      "medianDeltaMs": 0.7380210000000034
     },
     {
       "rays": 12,
-      "interval": 36.11666666666664,
-      "fps": 27.688047992616543,
-      "cpu": 0.10416676600774129,
-      "gpu": 29.684989625,
-      "medianDeltaMs": 3.9659584999999993
+      "interval": 49.98333333333327,
+      "fps": 20.006668889629903,
+      "cpu": 0.07916667064030965,
+      "gpu": 39.516621625,
+      "medianDeltaMs": 3.038729
+    }
+  ],
+  "motion": [
+    {
+      "fps": 30,
+      "readyMs": 33,
+      "transitions": 1,
+      "rms": 11.37487009385142,
+      "taps": 4
+    },
+    {
+      "fps": 60,
+      "readyMs": 0,
+      "transitions": 1,
+      "rms": 6.3828450166748985,
+      "taps": 4
     }
   ],
   "xr": {
+    "latencyMs": 45.5,
     "reticle": {
       "left": 159,
       "right": 159,
@@ -63,25 +80,16 @@
       "right": 1015,
       "sum": 95158
     },
-    "error": 0.0019058054807957758,
+    "error": 2.7176444326922653e-8,
     "withoutDepth": [
       "unsupported",
       "ungranted",
-      "rejectedAnchors",
       "missing",
       "invalid",
-      "stalledInvalid",
-      "stalledHealthy",
-      "veto",
-      "stripes",
-      "patch",
-      "shift",
-      "footprint",
-      "asymmetric",
-      "sensorAim",
-      "sensorPick"
+      "rejectedAnchors",
+      "early"
     ],
-    "ends": 25,
-    "deletes": 11
+    "ends": 14,
+    "deletes": 9
   }
 }
