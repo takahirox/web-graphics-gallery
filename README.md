@@ -121,7 +121,8 @@ Both write to `evidence/atelier/`.
 ## The Hidden Treasure
 
 [Open the local hunt](http://127.0.0.1:8080/web-graphics-gallery/hidden-treasure/).
-Hide one to five coffers and pass the phone. Immersive play requires WebGPU XR,
+Start AR, aim at a clear floor or tabletop and tap **Place**. Hide one to five
+coffers and pass the phone. Immersive play requires WebGPU XR,
 hit testing, a touch overlay and alpha passthrough. Depth is automatic where
 available. Without it, furniture cannot conceal a chest or block selection. For a simulated
 room on any compatible WebGPU browser, choose **Play preview**. Drag to move,

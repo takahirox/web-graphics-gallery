@@ -1,7 +1,7 @@
-# The Hidden Treasure · validation for #25
+# The Hidden Treasure · placement and recovery evidence for #27
 
 Follow the [play guide](../../experiments/hidden-treasure/README.md) for controls,
-safety, calibration, coordinate conventions, rendering and compatibility.
+safety, placement thresholds, coordinate conventions, rendering and compatibility.
 All pictures below are rendered WebGPU **preview** frames from Chromium.
 The parlor, furniture and light are simulated.
 
@@ -21,64 +21,93 @@ these results when reporting the checked commit.
 
 | Place | Pass | Discover | Complete |
 | --- | --- | --- | --- |
-| ![Ring and coffer beside the sofa](placing.jpg) | ![Neutral handoff without placements](handoff.jpg) | ![Open chest and progress](discovery.jpg) | ![Completed round](complete.jpg) |
+| ![Coffer and edit controls beside the sofa](placing.jpg) | ![Neutral handoff without placements](handoff.jpg) | ![Open chest and progress](discovery.jpg) | ![Completed round](complete.jpg) |
 
 | Looking past the sofa | Opening the coffer |
 | --- | --- |
 | ![A sliver of brass at the simulated sofa edge](partial.jpg) | ![Raised jewel and gold sparks](opened.jpg) |
 
-The live [Issue #25](https://github.com/takahirox/web-graphics-gallery/issues/25)
-requires playable immersive AR when optional depth is unavailable.
-The following observations are from local checks on 2026-12-20. See
-[recorded measurements](results.json) for the browser, adapter, flags and
-pixel counts.
+[Landscape controls after placement](landscape-placing.jpg) show the same
+editing tools at 800 × 390. The 390 × 800 and 800 × 390 touch runs both
+placed two chests, moved, undid, removed, restored, handed off, orbited
+behind the sofa, collected both, replayed and placed by keyboard. The
+button checks also cover 320 × 640, 360 × 740, 760 × 370, 915 × 412 and
+1200 × 760. Controls exercised by the layout check had at least 44 px
+touch targets. The harness checked permission denial, missing hit tests,
+device loss, cleanup and the opaque cover over retained projections.
 
-| Criterion | Check and result |
-| --- | --- |
-| AC1 | Clean install, build and gallery suite passed. The fifth card's relative link and rendered thumbnail decode. Prior route tests still run. No external response is accepted by the new browser test. |
-| AC2 | The 390 × 800 touch run placed two chests, moved, undid, removed, restored, handed off, orbited behind the sofa, collected both, replayed and placed by keyboard. The XR fixture retained the identical session and local space across handoff. Hidden controls and an empty draw list were checked. |
-| AC3 | Actual WebGPU readback from array slice 1, viewport (24, 20) at 256 × 208, with a 128 × 104 depth image. The 0.85 m view against 3.2 m depth produced 1,093 nontransparent pixels in each half. A 0.42 m blocker on the left gave 0 left and 1,015 right. Moving the depth camera 16 cm right or shifting normalized UV hid the remaining sliver. Full near depth suppressed even the opening effect. A central hole, out-of-range chest at 2.1 m and a tap followed by an occluder all failed to collect. CPU float32, unsigned-short and luminance-alpha and GPU r16uint and r32float ran. |
-| AC4 | Emulated and missing viewer poses, missing anchor, 12 cm drift, visibility, 250 ms stale depth, null depth and all-zero samples stopped play. A visibility change interrupted an outstanding GPU pick. Four healthy frames still rendered no chest and added no elapsed time. By eight frames the remaining chest was selectable. A reset with 0.81 rad yaw and (1, 0.2, −0.5) m translation restored the anchored X coordinate within 1 mm and yaw within 0.001 rad. |
-| AC5 | Unknown reset entered landmark-only recovery with one collected item. Duplicate points and swapped marks were rejected. Retrying with 5 mm input noise after a −1.2 rad rotation and (−1, 0.3, 0.7) m translation restored the remaining chest with 1.91 mm horizontal error and recreated its anchor. Rust also checks collinearity, symmetry, height mismatch, offset composition and distance preservation. Re-entry required alignment. Replay, cancellation, reference-only play, deletion, hit-source cleanup and device destruction passed. |
-| AC6 | Fixed-view ray comparison below. The partial view clips at the upholstery edge. Highlights change on the jewel and the projected shadow follows the virtual light. The 1.9 s reveal emits a finite burst. Low sample counts can show stepped shadow edges. Synthetic interval sequences drove the adaptive budget down to 2 and back up to 12. |
-| AC7 | Covered missing WebGPU, unavailable binding, permission denial, missing required hit tests, unavailable optional anchors, depth and light probe, and at least 44 px targets on exercised XR buttons. Preview checks cover control size and overlap from 320 × 640 through 1200 × 760, including landscape. Physical-device limits are recorded below. |
+## Placement comparison
 
-### Depth availability and delayed confirmations
+On 2026-12-21 the [motion fixture](../../tests/treasure-motion.js) drove
+Chromium with the built experiment at `8f81c02` and the revised build.
+The baseline was already in Hide before measurement. Its extra setup
+time is excluded. To repeat on a baseline build, load its route with
+`installXR` from the current harness, then call `motion(page, true)`.
+The normal suite calls `motion(page)` on the current build.
 
-The XR harness exercised 15 startup cases that selected no-depth AR.
-These included unsupported depth usage, a missing grant, missing frames,
-all-zero samples, an invalid patch projecting across the eye plane and invalid columns 0, 60
-and 120 with a 5 cm horizontal sensor offset. The three columns left most
-raw samples valid but their projected uncertainty covered the viewer.
-In all 15 cases the harness used an XR projection layer, marked three
-points, placed a chest, switched players, recovered from a missing pose and
-an unknown reset, collected against a synthetic foreground blocker and
-replayed. It verified the setup warning and that sensor reads stopped.
+| Fixture FPS | Version | First enabled (ms) | Place state changes | Horizontal RMS (mm) | Successful taps |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 30 | Baseline | 33 | 8 | 18.74 | 1/4 |
+| 30 | Revised | 33 | 1 | 11.37 | 4/4 |
+| 60 | Baseline | 17 | 25 | 18.56 | 1/4 |
+| 60 | Revised | 0 | 1 | 6.38 | 4/4 |
 
-In an established hunt, both projection failures paused the clock for
-12 frames, canceled a pending collection and kept the layer clear through
-four fresh frames. By eight fresh frames the chest was selectable again.
-Removing depth for 120 frames (3.6 s) also froze the clock and preserved
-depth-enabled mode.
+[Baseline trace](baseline.json) and [revised trace](motion.json) rows give
+fixture milliseconds since the first observation, hit X in mm and enabled
+reticle X in mm (null when unavailable). The first second holds aim with
+26 mm lateral, 8 mm vertical and 14 mm longitudinal oscillations. The second
+sweeps at 0.52 m/s. The normal varies by 0.16 radians, every ninth frame
+includes a rejected first hit and every seventeenth drops out. RMS uses
+enabled samples in the stationary second. State changes include first
+acquisition. The four separate trials move 2 cm, 6 cm, lose one hit or
+move 8 cm on the confirmation frame. These use the no-depth path without
+anchors. The fixture drains queued graphics work before the tap trials
+because its virtual frame clock can run ahead of the GPU. First-enabled
+times exclude browser permission, real tracking startup and wall-clock
+shader compilation. Cold starts can vary by a frame.
 
-For AC3, `npm run test:treasure` held the first GPU result in two runs,
-one invalid and one healthy, then supplied missing depth every 30 ms.
-Sensor reads stopped after the three-second sampling window. The game
-was still waiting at 3,240 ms of fixture time and selected no-depth AR
-at 3,270 ms, the first frame past the 250 ms grace period. The survey
-was ready by 3,540 ms with the result still held. Releasing either result
-left the mode unchanged and the pending count at zero.
-The refreshed `xr` section of [results.json](results.json) includes these
-runs as `stalledInvalid` and `stalledHealthy`. The preview measurements
-come from the earlier run on the same adapter.
+## Depth, timing and recovery
 
-After 99 missing frames at 30 ms intervals, the harness delayed one healthy
-GPU result until missing frames crossed the startup deadline. The session
-enabled depth on receipt, stayed paused during loss and allowed surveying
-once depth stabilized. For placement, initial calibration and manual recovery,
-the harness delivered three results in order 1, 3, 2. An invalid depth patch,
-a missing hit or a 6 cm shift on frame 3 canceled the tap in each case.
-Chest, landmark and live anchor counts stayed unchanged until confirmation.
+[Recorded results](results.json) use synthetic poses and sensor data with
+the production DOM, WASM, WGSL, projection array slice and readbacks.
+
+* **AC1.** Place was the first action after entry and replay. The hunt
+  kept the same session and local space through handoff. Missing or slow
+  depth permitted placement while probing. The harness held a successful
+  probe past the deadline and confirmed no later change of mode. A second
+  path finished hiding early. Unsupported usage, absent grants, missing
+  frames and all-zero frames produced playable no-depth hunts.
+* **AC2–3.** The ring survived a 3.1 m hit viewed at 0.45 radians with
+  0.27 radians of normal tilt and a wall result first. A nearer wall,
+  foreground depth and a floating hit over distant depth were rejected.
+  Valid placement survived ±44 mm depth variation, every seventh texel
+  invalid and a central 8 × 8 hole. With three real reads released in
+  reverse order, one missing hit, 6 cm movement and an extra 40 ms delay,
+  the tap committed within 1 mm of the frozen ring in 45.5 ms of browser
+  time. A changed surface, blocker, lost viewer or reset canceled pending
+  placement. The test checks 150 ms hit retention and expiry by 240 ms,
+  plus placement on a simulated tabletop 74 cm above the floor.
+* **AC3.** CPU float32, unsigned-short and luminance-alpha, GPU r16uint
+  and r32float ran. At 256 × 208 in a 320 × 256 texture with 128 × 104
+  depth, the chest had 1,093 visible pixels in each half. With a 0.42 m blocker
+  the counts fell to 0 on the left and 1,015 on the right. Displacing the
+  depth camera by 16 cm hid the remainder. Local holes, moving blockers and disordered readbacks
+  could not collect through a real-depth veto. Overall depth loss during
+  a hunt froze time without downgrading occlusion.
+* **AC4.** Missing or emulated viewers, 12 cm anchor drift, oscillating
+  poses and interruptions paused play. Recovery with alternating ±14 mm anchor error and
+  ±20 mm viewer motion retained progress.
+  A known reset with translation (1, 0.2, −0.5) m and yaw 0.81 rad restored
+  X within 1 mm and yaw within 0.001 rad. After an unknown reset to
+  (−1, 0.3, 0.7) m and −1.2 rad, previously tracked anchors restored the
+  remaining chest within 1 mm. Manual relocalization retained the score.
+  Without anchors or a reset transform, retry kept positions concealed
+  and New round returned to placement. Tests include late and rejected
+  anchors, undo across reset, and recovery with depth disabled.
+* **AC5–6.** See the touch runs above and the build instructions. The
+  evidence is from local Chromium. No Android device appeared in ADB
+  for #27. Physical floor and tabletop use, handoff and room recovery
+  remain unverified. CI and publication require separate checks.
 
 ## Ray comparison and cost
 
@@ -86,7 +115,7 @@ Chest, landmark and live anchor counts stayed unchanged until confirmation.
 | --- | --- |
 | ![Traced shadow and jewel highlights](rays-on.jpg) | ![Contact falloff only](rays-off.jpg) |
 
-Chromium 160.0.8195.19 on macOS 27.2.1 arm64 used Google SwiftShader
+Chromium 160.0.8195.19 on macOS used Google SwiftShader
 with `--enable-unsafe-webgpu --use-angle=swiftshader --enable-unsafe-swiftshader`.
 The 960 × 640 preview rendered one closed chest from the same camera.
 The test rotates the draw order within each set of three budgets. It discards
@@ -96,15 +125,15 @@ cover the render pass, and interval includes scheduling and readback.
 
 | Shadow rays | Interval (ms) | FPS | CPU (ms) | Software GPU pass (ms) | Median paired GPU difference (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 33.30 | 30.03 | 0.121 | 25.43 | +0.00 |
-| 2 | 33.35 | 29.98 | 0.133 | 26.08 | +0.57 |
-| 12 | 36.12 | 27.69 | 0.104 | 29.68 | +3.97 |
+| 0 | 49.99 | 20.00 | 0.075 | 36.40 | +0.00 |
+| 2 | 50.02 | 19.99 | 0.092 | 37.14 | +0.74 |
+| 12 | 49.98 | 20.01 | 0.079 | 39.52 | +3.04 |
 
 The last column gives the median difference from rays off within each
 matched set. Individual draws include scheduling noise. These short
 software-renderer samples do not predict the frame rate in AR.
 
-## Connected Pixel 7a
+## Earlier Pixel 7a observations for #25
 
 Android 17, Chrome 159.0.8154.107, WebGPU adapter architecture `valhall`.
 The local build ran over loopback through temporary ADB reverse forwarding.
@@ -132,4 +161,4 @@ were saved.
 
 After merge and Issue closure, follow the [publication checks](../../README.md#validation-and-publication)
 against the deployed HTTPS route. Repeat physical play with an available
-capable browser, including a safe camera interruption and the landmark path.
+capable browser, including direct floor and tabletop placement and a safe camera interruption.
