@@ -371,9 +371,11 @@ export class Immersion {
       const score = range + (1 - up) + Math.min(gap, 0.12);
       candidates.push({ p, range, score, yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]) });
     }
-    // Don't select a surface behind a clearly nearer measured obstacle.
+    // A reliable intersection also vetoes a retained hit behind it, even
+    // when the nearer surface is too steep to support the chest.
+    const limit = nearest + 0.1;
     const hit = candidates
-      .filter((c) => c.range <= nearest + 0.1)
+      .filter((c) => c.range <= limit)
       .sort((a, b) => a.score - b.score)[0];
     if (hit) {
       const tap = g.pending;
@@ -381,7 +383,9 @@ export class Immersion {
     }
     if (
       prior &&
-      (time - prior.time > 200 || !withinMotion(prior.camera, current, 0.14, Math.cos(0.16)))
+      (distance(prior.p, eye) > limit ||
+        time - prior.time > 200 ||
+        !withinMotion(prior.camera, current, 0.14, Math.cos(0.16)))
     )
       blocked = true;
     return { blocked: blocked || candidates.length > 0 };

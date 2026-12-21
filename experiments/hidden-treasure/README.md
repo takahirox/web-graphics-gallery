@@ -79,7 +79,8 @@ in one area. It is no substitute for checking real surroundings.
   plane-only retry for runtimes rejecting the combination. It ranks valid
   rigid, tracked poses by distance, upward normal and continuity after
   checking spacing and room limits. Results over 10 cm behind the nearest
-  reliable intersection are excluded, even behind a rejected wall.
+  reliable intersection are excluded, including retained hits behind
+  a surface too steep for placement.
   There is no guessed distance, synthesized plane or plane detection
   requirement. Depth alone cannot establish a stable world pose.
 * Acquire at 0.20–3.60 m with normal Y ≥ 0.94 (about 20° from up). Retain
@@ -94,17 +95,19 @@ in one area. It is no substitute for checking real surroundings.
   Keep the last pose through at most 200 ms of dropout (six 30 Hz frames)
   within 14 cm and about 9° of the camera observation. A clear blocker,
   viewer loss or reference change cancels it immediately.
-* A tap freezes the displayed pose (maximum age 220 ms on the browser
-  clock). One subsequent XR submission validates that location and requests
+* An AR tap freezes the displayed pose (maximum age 220 ms on the browser
+  clock). A subsequent XR submission validates that location and requests
   an [anchor](https://immersive-web.github.io/anchors/) there during the
   live callback. Allow up to roughly one chest width (22 cm) of aim motion,
   8.5 cm of vertical change, 18 cm and 15° of camera motion. Expire after
   300 ms from observation in XR time or 250 ms from tap in browser time.
-  A missing depth frame cannot override a pending obstruction check.
-  If enabled depth drops out, wait within those limits for the last
-  depth result or a fresh measurement before confirming. Hiding skips
-  the collection aperture copy. An unobstructed
-  no-depth view with no chests needs no continuous readback.
+  Missing or empty depth cannot override an outstanding obstruction
+  check. During startup, a stalled probe ages out after the same 200 ms
+  grace period as a lost hit. In preview the room is static, so slow
+  rendering does not expire a tap. The next draw still checks motion,
+  clearance and ring visibility. Hiding skips the collection aperture
+  copy. An unobstructed no-depth view with no chests needs no continuous
+  readback.
 * Optional depth negotiation runs during hiding. A usable frame needs
   coverage in at least six of 25 distributed probes and at the center
   in every view. Latch the result by three seconds of tracked time or
@@ -117,8 +120,11 @@ in one area. It is no substitute for checking real surroundings.
   Reject a center or three probes more than 10 cm closer than expected,
   including reprojected blockers. Six probes more than 30 cm farther
   suggest a floating hit. These margins tolerate noise and sparse samples
-  at grazing angles. The ring uses this support test. Treasure, shadow
-  and collection visibility retain the stricter per-pixel checks below.
+  at grazing angles. A consistent center or three consistent samples
+  can supersede an older pending read. Once a blocker is known, showing
+  the ring again at that spot requires healthy depth and a consistent
+  center. Treasure, shadow and collection visibility retain the stricter
+  per-pixel checks below.
 * Append `?treasureDebug` to the route for console-only rejection reasons,
   ready time, consecutive aim displacement, Place transitions, tap latency
   and dropped inputs. Timings are milliseconds, displacement is millimeters.

@@ -188,7 +188,7 @@ export function installXR() {
           emulatedPosition: f.fakeHit,
         }),
       });
-      const hits = [hit(f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
+      const hits = [hit(f.hitPoint ?? f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
       if (f.extra) hits.unshift(hit(f.extra, 1.57));
       return hits;
     },
@@ -234,7 +234,8 @@ export function installXR() {
             : 3.2;
           if (f.blocked || f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64)))
             d = 0.42;
-          if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
+          if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid' || f.zeroDepth)
+            d = 0;
           if (f.depth === 'stripes' && k % 60 === 0) d = 0;
           if (f.centerDepth != null && k >= 46 && k < 82 && j >= 38 && j < 66) d = f.centerDepth;
           if (f.patch != null && k >= f.patch && k < f.patch + 8 && j >= 48 && j < 56) d = 0;
@@ -343,6 +344,13 @@ export async function exerciseXR(page) {
       check(!left && !right, 'leaked pixels ' + left + '/' + right);
     };
     const step = f.step;
+    async function expectBlocked(message) {
+      const action = document.querySelector('#action');
+      check(!g.target && action.disabled, message);
+      action.click();
+      await step();
+      check(!g.target && !g.pending && !g.count, message);
+    }
     // Hold delivery of the real GPU results without delaying XR submissions.
     function holdReads() {
       const draw = g.renderer.draw;
@@ -441,6 +449,35 @@ export async function exerciseXR(page) {
     await step(3);
     const reticle = await f.read();
     check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
+    f.blocked = true;
+    await step(2);
+    f.blocked = false;
+    f.zeroDepth = true;
+    await step(2);
+    await expectBlocked('zero depth cleared foreground blocker');
+    await dark();
+    f.zeroDepth = false;
+    f.patch = 60;
+    await step();
+    check(!g.target, 'center hole cleared foreground blocker');
+    f.patch = undefined;
+    await step();
+    check(g.target && !g.count, 'valid clearance after invalid depth');
+    // An empty sensor buffer can arrive before a measured blocker too.
+    f.blocked = true;
+    const veto = holdReads();
+    const blockedFrame = step();
+    veto.restore();
+    f.blocked = false;
+    f.zeroDepth = true;
+    await click();
+    await step();
+    check(!g.count && g.pending, 'invalid depth overtook pending blocker');
+    veto.reads[0]();
+    await blockedFrame;
+    await expectBlocked('delayed blocker lost after invalid depth');
+    f.zeroDepth = false;
+    await step();
     for (const gapFirst of [false, true]) {
       f.blocked = true;
       const delayed = holdReads();
@@ -1275,6 +1312,22 @@ export async function exerciseXR(page) {
       await step(2);
       check(g.target && g.ready && g.phase === 'hide', 'immediate ' + reason);
       check(f.planeOnly ? !f.types : f.types.join() === 'plane,point', 'source types');
+      if (f.unsupported) {
+        // Keep the camera fixed. Only the intersection along its ray changes.
+        f.depth = 'floor';
+        await step(9);
+        check(g.target, 'no-depth floor before nearer hit');
+        f.hitPoint = [0, 0.42 * Math.sin(0.83), 0.42 * Math.cos(0.83)];
+        f.slope = 0.55;
+        await step();
+        await expectBlocked('placed behind nearer sloped surface');
+        f.hitPoint = f.slope = undefined;
+        await step();
+        f.noHit = true;
+        await step(3);
+        check(g.target, 'brief no-depth dropout');
+        f.noHit = false;
+      }
       await click();
       await step();
       check(g.count === 1, 'first placement ' + reason);
@@ -1334,6 +1387,33 @@ export async function exerciseXR(page) {
     }
     f.planeOnly = f.ungranted = f.unsupported = f.rejectAnchors = false;
     f.origin = [0, 0, 0, 0];
+    f.focus = floor;
+    f.depth = 'floor';
+    for (const tapDuringGap of [false, true]) {
+      await begin();
+      f.session.depthActive = false;
+      await step(3);
+      check(g.target && g.xr.depthMode === 'probing', 'hit before first sensor frame');
+      f.session.depthActive = f.blocked = true;
+      const firstDepth = holdReads();
+      const firstBlocker = step();
+      firstDepth.restore();
+      f.session.depthActive = false;
+      await step();
+      if (tapDuringGap) {
+        await click();
+        await step();
+        check(!g.count && g.pending, 'startup tap overtook first depth read');
+      }
+      firstDepth.reads[0]();
+      await firstBlocker;
+      await expectBlocked('startup gap superseded first blocker');
+      f.session.depthActive = true;
+      f.blocked = false;
+      await step();
+      check(g.target && !g.count, 'clear support after startup gap');
+      await f.session.end();
+    }
     // A stale startup result cannot change the negotiated hunt mode.
     f.noAnchors = true;
     f.depth = 'floor';
