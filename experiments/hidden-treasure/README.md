@@ -100,8 +100,10 @@ in one area. It is no substitute for checking real surroundings.
   live callback. Allow up to roughly one chest width (22 cm) of aim motion,
   8.5 cm of vertical change, 18 cm and 15° of camera motion. Expire after
   300 ms from observation in XR time or 250 ms from tap in browser time.
-  A completed obstruction can veto the tap. Later frames cannot prolong
-  the wait. Hiding skips the collection aperture copy. An unobstructed
+  A missing depth frame cannot override a pending obstruction check.
+  If enabled depth drops out, wait within those limits for the last
+  depth result or a fresh measurement before confirming. Hiding skips
+  the collection aperture copy. An unobstructed
   no-depth view with no chests needs no continuous readback.
 * Optional depth negotiation runs during hiding. A usable frame needs
   coverage in at least six of 25 distributed probes and at the center
@@ -138,8 +140,11 @@ in one area. It is no substitute for checking real surroundings.
   Compare anchor poses directly in the new space. For an unknown change,
   a previously verified anchor can supply the mapping from its stored
   world pose and current pose. Require two observations within 100 ms,
-  3 cm and about 2.6°, then normal recovery checks. Without a correspondence
-  keep the old round concealed. Unreported coherent drift remains possible.
+  3 cm and about 2.6°, then keep checking that anchor throughout recovery,
+  even if its chest was collected. A failed check discards the tentative
+  mapping and restarts acquisition before creating replacement anchors.
+  Without a correspondence keep the old round concealed. Unreported
+  coherent drift remains possible.
 * Null or emulated viewer poses, hidden sessions, frame gaps over 250 ms
   and jumps over 28 cm or about 35° interrupt play. Clear pending input,
   visibility history and stale GPU results. Require five good observations

@@ -347,12 +347,15 @@ export async function exerciseXR(page) {
     function holdReads() {
       const draw = g.renderer.draw;
       const reads = [];
+      const hits = [];
       g.renderer.draw = (args) => {
+        hits.push(args.hit);
         const result = draw.call(g.renderer, args);
         return new Promise((resolve) => reads.push(() => resolve(result)));
       };
       return {
         reads,
+        hits,
         restore() {
           g.renderer.draw = draw;
         },
@@ -438,6 +441,24 @@ export async function exerciseXR(page) {
     await step(3);
     const reticle = await f.read();
     check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
+    for (const gapFirst of [false, true]) {
+      f.blocked = true;
+      const delayed = holdReads();
+      const blocker = step();
+      delayed.restore();
+      await dark();
+      await click();
+      f.session.depthActive = false;
+      if (gapFirst) await step();
+      delayed.reads[0]();
+      await blocker;
+      await step(2);
+      check(!g.count && !g.target && !g.pending && !f.anchors.size, 'delayed blocker during gap');
+      f.session.depthActive = true;
+      f.blocked = false;
+      await step(3);
+      check(g.target && !g.count, 'fresh support after blocker');
+    }
     for (const failure of ['blocked', 'nullPose', 'reset', 'different']) {
       await click();
       if (failure === 'different') f.focus = [0, 0.13, 0];
@@ -1127,6 +1148,108 @@ export async function exerciseXR(page) {
     check(g.ready && f.deletes === deleted + 1, 'late anchor discarded');
     await f.session.end();
 
+    f.origin = [0, 0, 0, 0];
+    f.focus = floor;
+    await begin();
+    await step(3);
+    const motion = holdReads();
+    const moving = [0.04, 0.08, 0.12].map((x) => {
+      f.focus = [x, 0, 0];
+      return step(1, 1000 / 30);
+    });
+    motion.restore();
+    const ring = motion.hits.at(-1).slice(0, 3);
+    check(ring[0] > 0.1 && (await f.read()).sum > 0, 'moving ring visible before readback');
+    await click();
+    for (const release of motion.reads.reverse()) release();
+    await Promise.all(moving);
+    await step();
+    check(
+      g.count === 1 && ring.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
+      'placement missed moving ring ' + ring[0] + ' at ' + w.item(0, 0),
+    );
+    const movingTap = { ringX: ring[0], chestX: w.item(0, 0) };
+    await click('undo');
+    await step(3);
+    const clear = holdReads();
+    const support = step();
+    clear.restore();
+    await click();
+    f.session.depthActive = false;
+    await step();
+    check(!g.count && g.pending, 'gap overtook pending depth');
+    clear.reads[0]();
+    await support;
+    await step();
+    check(g.count === 1, 'clear tap lost during short depth gap');
+    await f.session.end();
+
+    // One verified anchor must keep the reference-only chest aligned even
+    // after the anchor's own chest has been collected.
+    document.querySelector('#count').value = '2';
+    const recovery = [];
+    for (const depth of [true, false]) {
+      f.origin = [0, 0, 0, 0];
+      f.ungranted = !depth;
+      f.depth = 'floor';
+      await begin();
+      const original = f.session;
+      await confirm(floor);
+      f.rejectAnchors = true;
+      await confirm([0.8, 0, 0]);
+      await step(30);
+      f.rejectAnchors = false;
+      check(f.anchors.size === 1 && g.xr.anchors.get(2)?.referenceOnly, 'mixed anchors');
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      for (const [found, drift, origin] of [
+        [0, 0.12, first],
+        [1, 0.24, next],
+      ]) {
+        const x = found * 0.8;
+        f.focus = [x, 0, 0];
+        await step(9);
+        check(g.id === found + 1 && (g.xr.depthMode === 'enabled') === depth, 'before drift');
+        const time = w.status(6);
+        f.reset(origin, false);
+        f.drift = drift;
+        await step(2);
+        await dark();
+        f.drift = 0;
+        for (let i = 0; i < 4; i++) {
+          await step();
+          await dark();
+          check(!g.ready && !g.id && w.status(6) === time, 'unstable map revealed');
+        }
+        await step(26);
+        const [tx, ty, tz, a] = origin;
+        const offset = Math.hypot(
+          w.item(found, 0) - tx - x * Math.cos(a),
+          w.item(found, 1) - ty,
+          w.item(found, 2) - tz + x * Math.sin(a),
+        );
+        check(
+          g.ready &&
+            g.id === found + 1 &&
+            offset < 0.001 &&
+            Math.abs(w.item(found, 3) - a) < 0.001 &&
+            (await f.read()).sum > 0 &&
+            g.xr.session === original &&
+            f.anchors.size === 1 &&
+            w.status(5) === found &&
+            w.status(6) > time,
+          'failed to reacquire after drift ' + drift + ' with depth ' + depth,
+        );
+        recovery.push({ depth, found, drift, offset });
+        await click();
+        await step(67);
+      }
+      check(g.phase === 'done', 'mixed anchor completion');
+      await original.end();
+    }
+    document.querySelector('#count').value = '1';
     const withoutDepth = [];
     for (const reason of [
       'unsupported',
@@ -1275,6 +1398,8 @@ export async function exerciseXR(page) {
     check(g.lost && !g.xr.session && f.cancels === f.ends - 1, 'device loss');
     return {
       latencyMs,
+      movingTap,
+      recovery,
       reticle,
       full,
       partial,
