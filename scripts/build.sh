@@ -41,3 +41,5 @@ mkdir -p dist/spatial-atelier
 cp -R experiments/spatial-atelier/site/. dist/spatial-atelier/
 bash scripts/atelier-cargo.sh build --locked --release --target wasm32-unknown-unknown
 cp experiments/spatial-atelier/target/wasm32-unknown-unknown/release/atelier.wasm dist/spatial-atelier/
+
+bash scripts/treasure-build.sh

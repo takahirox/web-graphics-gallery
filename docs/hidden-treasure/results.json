@@ -1,0 +1,87 @@
+{
+  "browser": "160.0.8195.19",
+  "platform": "darwin",
+  "flags": [
+    "--enable-unsafe-webgpu",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader"
+  ],
+  "adapter": {
+    "architecture": "swiftshader",
+    "vendor": "google",
+    "description": ""
+  },
+  "measurements": [
+    {
+      "rays": 0,
+      "interval": 33.304166666666696,
+      "fps": 30.02627298886523,
+      "cpu": 0.12083337704340617,
+      "gpu": 25.429116374999992,
+      "medianDeltaMs": 0
+    },
+    {
+      "rays": 2,
+      "interval": 33.35416666666668,
+      "fps": 29.981261711430346,
+      "cpu": 0.13333332538604736,
+      "gpu": 26.080014000000002,
+      "medianDeltaMs": 0.5660424999999982
+    },
+    {
+      "rays": 12,
+      "interval": 36.11666666666664,
+      "fps": 27.688047992616543,
+      "cpu": 0.10416676600774129,
+      "gpu": 29.684989625,
+      "medianDeltaMs": 3.9659584999999993
+    }
+  ],
+  "xr": {
+    "reticle": {
+      "left": 159,
+      "right": 159,
+      "sum": 30846
+    },
+    "full": {
+      "left": 1093,
+      "right": 1093,
+      "sum": 206488
+    },
+    "partial": {
+      "left": 0,
+      "right": 1015,
+      "sum": 95158
+    },
+    "reprojection": {
+      "left": 0,
+      "right": 0,
+      "sum": 0
+    },
+    "displacedPartial": {
+      "left": 0,
+      "right": 1015,
+      "sum": 95158
+    },
+    "error": 0.0019058054807957758,
+    "withoutDepth": [
+      "unsupported",
+      "ungranted",
+      "rejectedAnchors",
+      "missing",
+      "invalid",
+      "stalledInvalid",
+      "stalledHealthy",
+      "veto",
+      "stripes",
+      "patch",
+      "shift",
+      "footprint",
+      "asymmetric",
+      "sensorAim",
+      "sensorPick"
+    ],
+    "ends": 25,
+    "deletes": 11
+  }
+}
