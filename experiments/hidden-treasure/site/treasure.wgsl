@@ -245,29 +245,27 @@ fn inspect(){
   let usable=u32(n>=6u && (f.probing==0. || covered(vec2f(0.5))));
   if f.placing!=0. {health[0]=usable;}
   else {health[0] &= usable;}
-  var supported = f.hit.w>0.;
-  var consistent=0;
-  var clearCenter=false;
-  if supported {
-    var blocked=0;
-    var distant=0;
-    for(var j=0; j<9; j++){
-      let evidence=supportEvidence(footprintPoint(j));
-      if evidence==1 {distant++;}
-      if evidence==2 {consistent++;}
-      if j==4 {clearCenter=evidence==2;}
-      if evidence<0 {
-        if j==4 {supported=false;}
-        blocked++;
-      }
-    }
-    supported=supported && blocked<3 && distant<6;
-    if f.placing==2. {supported=supported && usable!=0u && clearCenter;}
+  if f.hit.w<=0. {
+    health[1]=0u;
+    return;
   }
-  // 0 veto, 1 hit alone, 2 corroborating footprint, 3 clear center.
-  var support=select(1u,2u,consistent>=3);
-  if clearCenter {support=3u;}
-  health[1]=select(0u,support,supported);
+  var clearCenter=false;
+  var blocked=0;
+  var distant=0;
+  for(var j=0; j<9; j++){
+    let evidence=supportEvidence(footprintPoint(j));
+    if evidence==1 {distant++;}
+    if j==4 {clearCenter=evidence==2;}
+    if evidence<0 {
+      if j==4 {health[1]=2u;return;}
+      blocked++;
+    }
+  }
+  // Distinguish a measured veto from a ring withheld for missing clearance.
+  // 0 withheld, 1 hit alone, 2 measured veto, 3 clear center.
+  var support=select(1u,3u,clearCenter);
+  if f.placing==2. && (usable==0u || !clearCenter) {support=0u;}
+  health[1]=select(support,2u,blocked>=3 || distant>=6);
 }
 fn rotate(v:vec2f,a:f32)->vec2f{
   let c=cos(a);let s=sin(a);
@@ -418,7 +416,7 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
   let o=f.objects[s.index];
   if m==11u{
     let r=length(s.local.xz)/f.hit.w;
-    if health[1]==0u || r>1. || (r<0.945 && r>0.06){discard;}
+    if health[1]==0u || health[1]==2u || r>1. || (r<0.945 && r>0.06){discard;}
     // A thin foreground edge may cover only part of an otherwise usable ring.
     if f.sun.w>0. && supportEvidence(s.world)<0 {discard;}
     return Pixel(vec4f(0.38,1.,0.85,1.),0u);

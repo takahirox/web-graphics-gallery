@@ -425,16 +425,55 @@ export async function exerciseXR(page) {
       await click();
       await step();
     }
+    async function delayedCenterVeto() {
+      f.focus = floor;
+      f.distance = 0.45;
+      await step(9);
+      for (const holeFirst of [false, true]) {
+        const held = holdReads();
+        f.centerDepth = 0.21;
+        const veto = step();
+        f.patch = 60;
+        await click();
+        const hole = step();
+        held.restore();
+        if (holeFirst) {
+          held.reads[1]();
+          await hole;
+          check(!g.count && g.pending, 'footprint overrode pending center veto');
+        }
+        held.reads[0]();
+        await veto;
+        if (!holeFirst) {
+          held.reads[1]();
+          await hole;
+        }
+        await expectBlocked('placed through foreground with missing center');
+        check(!f.anchors.size, 'retained anchor after center veto');
+        f.patch = f.centerDepth = undefined;
+        await step();
+        check(g.target, 'center clearance after delayed veto');
+      }
+      f.distance = undefined;
+    }
     async function revisitBlockedFloor() {
       f.focus = floor;
       await step(9);
       check(g.target && g.xr.depthMode === 'enabled', 'floor before blocked sweep');
       f.blocked = true;
-      for (const x of [0, 0.05, 0.1, 0.15, 0.2]) {
+      for (const x of [0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.17, 0.179]) {
         f.focus = [x, 0, 0];
         await step(1, 1000 / 30);
         check(!g.target, 'foreground during sweep');
       }
+      f.zeroDepth = true;
+      f.focus = [0.181, 0, 0];
+      await step(1, 1000 / 30);
+      await expectBlocked('lost blocker after 2 mm at sweep boundary');
+      f.zeroDepth = false;
+      f.focus = [0.2, 0, 0];
+      await step(1, 1000 / 30);
+      check(!g.target, 'foreground at far edge');
       f.zeroDepth = true;
       for (const x of [0.15, 0.1, 0.05, 0]) {
         f.focus = [x, 0, 0];
@@ -446,6 +485,29 @@ export async function exerciseXR(page) {
       f.blocked = f.zeroDepth = false;
       await step();
       check(g.target && !document.querySelector('#action').disabled, 'clear floor after sweep');
+    }
+    async function editAtBlocker() {
+      f.focus = [0.5, 0, 0];
+      await step(9);
+      check(g.count === 1 && g.target, 'second spot before editing');
+      const firstX = w.item(0, 0);
+      f.blocked = true;
+      await step();
+      check(!g.target, 'foreground before editing');
+      f.blocked = false;
+      f.zeroDepth = true;
+      for (const edit of [null, 'move', 'cancel']) {
+        if (edit) await click(edit);
+        await step();
+        const action = document.querySelector('#action');
+        check(!g.target && action.disabled, 'lost obstruction during ' + edit);
+        action.click();
+        await step();
+        check(!g.pending && g.count === 1 && w.item(0, 0) === firstX, 'placed during ' + edit);
+      }
+      f.zeroDepth = false;
+      await step();
+      check(g.target && !document.querySelector('#action').disabled, 'clear floor after editing');
     }
     f.wall = true;
     await step(9);
@@ -471,6 +533,7 @@ export async function exerciseXR(page) {
     await step(3);
     const reticle = await f.read();
     check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
+    await delayedCenterVeto();
     await revisitBlockedFloor();
     f.blocked = true;
     await step(2);
@@ -570,15 +633,16 @@ export async function exerciseXR(page) {
     await new Promise((resolve) => setTimeout(resolve, 40));
     held.reads[1]();
     await tap;
-    const latencyMs = performance.now() - start;
     held.reads[0]();
     await older;
+    const latencyMs = performance.now() - start;
     check(
       g.count === 1 && intended.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
       'frozen placement under reverse delivery',
     );
     f.noise = false;
     f.patch = undefined;
+    await editAtBlocker();
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
     await step(8);
@@ -1103,8 +1167,10 @@ export async function exerciseXR(page) {
     f.format = 'unsigned-short';
     f.depth = 'floor';
     await begin();
+    await delayedCenterVeto();
     await revisitBlockedFloor();
     await confirm(floor);
+    await editAtBlocker();
     await confirm([0.8, 0, 0]);
     await click();
     await step();

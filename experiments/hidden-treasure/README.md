@@ -120,11 +120,13 @@ in one area. It is no substitute for checking real surroundings.
   Reject a center or three probes more than 10 cm closer than expected,
   including reprojected blockers. Six probes more than 30 cm farther
   suggest a floating hit. These margins tolerate noise and sparse samples
-  at grazing angles. A consistent center or three consistent samples
-  can supersede an older pending read. Once a blocker is known, showing
-  the ring again at that spot requires healthy depth and a consistent
-  center. Treasure, shadow and collection visibility retain the stricter
-  per-pixel checks below.
+  at grazing angles. Only healthy depth with a consistent center can
+  clear a pending or known blocker. With a center hole, a tap waits for
+  earlier reads within its original deadline. Each measured veto covers
+  an 18 cm radius. Samples within 2 cm of a stored point expand its
+  radius to cover the new observation. Editing a chest preserves this
+  evidence while the reference space stays valid. Treasure, shadow and
+  collection visibility retain the stricter per-pixel checks below.
 * Append `?treasureDebug` to the route for console-only rejection reasons,
   ready time, consecutive aim displacement, Place transitions, tap latency
   and dropped inputs. Timings are milliseconds, displacement is millimeters.

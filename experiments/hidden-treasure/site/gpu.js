@@ -395,9 +395,9 @@ export class Renderer {
       const result = {
         id,
         healthy: !!a[320],
-        corroborated: a[321] >= 2,
+        veto: a[321] === 2,
         clearCenter: a[321] === 3,
-        supported: !!a[321] && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
+        supported: (a[321] === 1 || a[321] === 3) && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
         gpu: timed ? Number(times[1] - times[0]) / 1e6 : null,
       };
       b.unmap();
