@@ -97,6 +97,10 @@ export function installXR() {
     },
   });
   const descriptor = () => ({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 });
+  function getDepthInformation(view) {
+    f.depthReads++;
+    return view.eye === 'right' && f.missingRight ? null : f.sensor;
+  }
   window.XRGPUBinding = class {
     constructor(s, d) {
       if (s !== f.session) throw Error('Wrong session');
@@ -116,18 +120,17 @@ export function installXR() {
       f.z = texture(depthStencilFormat);
       return {};
     }
-    getViewSubImage(layer) {
+    getViewSubImage(layer, view) {
       if (layer !== f.layer || !layer.blendTextureSourceAlpha) throw Error('Invalid layer');
       return {
         viewport: { x: 24, y: 20, width: 256, height: 208 },
         colorTexture: f.color,
         depthStencilTexture: f.z,
-        getViewDescriptor: descriptor,
+        getViewDescriptor: () => ({ ...descriptor(), baseArrayLayer: view.eye === 'right' ? 0 : 1 }),
       };
     }
-    getDepthInformation() {
-      f.depthReads++;
-      return f.sensor;
+    getDepthInformation(view) {
+      return getDepthInformation(view);
     }
   };
   Object.defineProperty(window, 'XRRigidTransform', {
@@ -163,9 +166,9 @@ export function installXR() {
     },
     getViewerPose(space) {
       if (space !== f.space) throw Error('Space changed');
-      return f.nullPose
-        ? null
-        : { views: [f.view], transform: f.view.transform, emulatedPosition: f.emulated };
+      if (f.nullPose) return null;
+      const views = f.stereo ? ['left', 'right'].map((eye) => ({ ...f.view, eye })) : [f.view];
+      return { views, transform: f.view.transform, emulatedPosition: f.emulated };
     },
     getPose(a) {
       if (f.lostAnchor) return null;
@@ -176,10 +179,7 @@ export function installXR() {
     get trackedAnchors() {
       return f.anchors;
     },
-    getDepthInformation() {
-      f.depthReads++;
-      return f.sensor;
-    },
+    getDepthInformation,
     getHitTestResults() {
       if (f.noHit) return [];
       const hit = (point, slope) => ({
@@ -473,6 +473,65 @@ export async function exerciseXR(page) {
       await step();
       check(g.target && !f.anchors.size, 'clearance at origin');
       await interruptedVeto('wall');
+      f.distance = undefined;
+    }
+    async function depthAcrossViewsAndReset() {
+      f.distance = 0.45;
+      f.stereo = true;
+      await begin();
+      await step(9);
+      const attempts = f.rebuilds;
+      check(g.target && g.xr.depthMode === 'enabled', 'initial stereo floor');
+      f.centerDepth = 0.21;
+      f.missingRight = true;
+      await step();
+      check(!g.target, 'left eye missed foreground');
+      f.missingRight = false;
+      f.patch = 60;
+      await step(3);
+      await expectBlocked('center holes erased left-eye veto');
+      check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind left-eye blocker');
+      f.patch = f.centerDepth = undefined;
+      await step();
+      check(g.target, 'stereo clearance delayed');
+
+      // A tap on an inconclusive frame must wait for the one eye with data.
+      const held = holdReads();
+      f.missingRight = true;
+      f.centerDepth = 0.21;
+      const veto = step();
+      held.restore();
+      f.missingRight = false;
+      f.patch = 60;
+      await click();
+      await step();
+      check(g.pending && !g.count, 'tap overtook pending left-eye veto');
+      for (const release of held.reads) release();
+      await veto;
+      await expectBlocked('lost delayed left-eye veto');
+      check(!f.anchors.size, 'retained provisional anchor after left-eye veto');
+      f.patch = f.centerDepth = undefined;
+      f.stereo = false;
+      await step();
+      check(g.target, 'clearance after left-eye veto');
+
+      f.centerDepth = 0.21;
+      await step();
+      check(!g.target, 'missing foreground before reset');
+      const beforeReset = f.rebuilds;
+      f.reset([1, 0.2, -0.5, 0.81], true);
+      f.patch = 60;
+      await step(12);
+      check(g.ready && g.xr.depthMode === 'enabled', 'did not recover after known reset');
+      await expectBlocked('known reset erased foreground');
+      check(f.rebuilds === beforeReset && !f.anchors.size, 'anchor behind reset blocker');
+      f.patch = f.centerDepth = undefined;
+      await step();
+      await click();
+      await step();
+      check(g.count === 1 && f.anchors.size === 1, 'clear hit delayed after reset');
+      await f.session.end();
+      f.origin = [0, 0, 0, 0];
       f.distance = undefined;
     }
     async function interruptedVeto(interruption) {
@@ -1366,9 +1425,10 @@ export async function exerciseXR(page) {
       f.focus = floor;
       f.depth = 'floor';
       f.noAnchors = false;
+      f.patch = undefined;
+      await depthAcrossViewsAndReset();
       // With no samples, a sensor behind the viewer can project across
       // the eye plane. Neither that nor aligned zero depth measures a wall.
-      f.patch = undefined;
       f.elevation = 0.09;
       f.zeroDepth = true;
       for (const behind of [0, 0.1]) {

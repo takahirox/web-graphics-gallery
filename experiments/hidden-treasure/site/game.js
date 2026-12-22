@@ -60,12 +60,11 @@ export class Game {
     this.provisional?.then((anchor) => anchor?.delete());
     this.provisional = null;
   }
-  interrupt({ spaceChanged = false } = {}) {
+  interrupt({ keepObstructions = true } = {}) {
     this.renderer.resetVisibility();
     this.w.pause();
-    // Pausing retires in-flight reads, but a missing pose supplies no
-    // clearance for measurements in the same reference space.
-    this.invalidate({ keepObstructions: !spaceChanged, retireReads: true });
+    // Retire in-flight reads even when measured positions remain trustworthy.
+    this.invalidate({ keepObstructions, retireReads: true });
     this.update();
   }
   start(count) {
@@ -238,7 +237,7 @@ export class Game {
     const { w, epoch, pending, depthReads } = this;
     const sequence = ++this.sequence;
     const probing = this.mode === 'ar' && this.xr.depthMode === 'probing';
-    const measured = views.every((v) => v.depth);
+    const allMeasured = views.every((v) => v.depth);
     const missing = views.some((v) => !v.room && !v.noDepth && !v.depth);
     let candidate = this.candidate(input);
     if (
@@ -251,7 +250,7 @@ export class Game {
     const atBlocker = () =>
       candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
     // Falling back to hit tests supplies no clearance for a measured veto.
-    if (!measured && atBlocker()) candidate = null;
+    if (!allMeasured && atBlocker()) candidate = null;
     this.aim = candidate;
     if (
       !candidate ||
@@ -265,10 +264,11 @@ export class Game {
       if (pending && !candidate) this.drop('surface changed');
       this.update();
     }
-    // Missing or inconclusive depth must not outrank a pending veto.
+    // Any eye can veto a hit. Only a clear center in every eye can retire it.
+    if (candidate && views.some((v) => v.depth))
+      depthReads.set(sequence, { time, p: candidate.p });
     // During negotiation a stalled first sample ages out with hit grace.
-    if (candidate && measured) depthReads.set(sequence, { time, p: candidate.p });
-    const waiting = candidate && !measured && this.earlierDepth(candidate.p, sequence);
+    const waiting = candidate && !allMeasured && this.earlierDepth(candidate.p, sequence);
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
     if (tap && create) this.provisional = create(candidate);
@@ -280,7 +280,7 @@ export class Game {
         light,
         rays,
         placing: true,
-        requireClearance: measured && atBlocker(),
+        requireClearance: allMeasured && atBlocker(),
         probing,
         objects: missing && !probing ? [] : objects,
         hit: candidate && [...candidate.p, placementRadius],
@@ -297,7 +297,7 @@ export class Game {
       // Edits and lost candidates retire the UI result. Interruptions
       // also retire unfinished measurements by replacing the read map.
       if (this.depthReads !== depthReads) return;
-      const healthy = measured && results.every((r) => r.healthy);
+      const healthy = allMeasured && results.every((r) => r.healthy);
       const clear = healthy && results.every((r) => r.clearCenter);
       // An earlier read can also have found a blocker since this draw.
       const obstructed = atBlocker();
