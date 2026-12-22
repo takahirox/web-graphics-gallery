@@ -11,6 +11,7 @@ const safe = (fn) => {
 const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
 const retryDelays = [100, 200, 400];
 const probeWindowMs = 3000;
+const hitTolerance = 0.1;
 export const placementRadius = 0.139;
 const xyz = (p) => [p.x, p.y, p.z];
 const yaw = (m) => Math.atan2(m[8], m[10]);
@@ -296,14 +297,14 @@ export class Immersion {
       if (g.unmapped) return false;
     }
     // During settling, even collected and undo-only chests can contradict
-    // the proposed map. Only the source and active anchors must stay visible.
+    // the proposed map. A missing witness cannot resolve a previous conflict.
     const source = g.w.status(3);
     if (source) {
       for (const [key, entry] of this.anchors) {
         if (!entry.verified || g.active(key)) continue;
         const t = observe(entry.anchor);
         if (!t) {
-          if (key === source) return false;
+          if (g.w.required_anchor(key)) return false;
           continue;
         }
         if (!g.w.track(key, ...xyz(t.position), yaw(t.matrix))) return false;
@@ -346,6 +347,8 @@ export class Immersion {
     const { game: g, source, space } = this;
     const { eye } = current;
     const prior = g.aim;
+    // Ignore rejected background hits beyond the retained surface's tolerance.
+    const priorRange = prior ? distance(prior.p, eye) : Infinity;
     const candidates = [];
     let nearest = Infinity;
     let blocked = false;
@@ -358,6 +361,7 @@ export class Immersion {
       const p = xyz(t.position);
       const range = distance(p, eye);
       nearest = Math.min(nearest, range);
+      const foreground = range <= priorRange + hitTolerance;
       const gap = prior ? distance(p, prior.p) : Infinity;
       const associated = gap < 0.18 && Math.abs(p[1] - prior.p[1]) < 0.085;
       const up = t.matrix[5];
@@ -366,13 +370,13 @@ export class Immersion {
         range < (associated ? 0.16 : 0.2) ||
         range > (associated ? 3.9 : 3.6)
       ) {
-        blocked ||= up < 0.8 || range < 0.16 || range > 3.9;
+        blocked ||= foreground && (up < 0.8 || range < 0.16 || range > 3.9);
         g.metric('rejected', 'normal or range');
         continue;
       }
       if (!g.w.clear_spot(...p, g.slot)) {
         g.metric('rejected', 'clearance');
-        blocked = true;
+        blocked ||= foreground;
         continue;
       }
       const score = range + (1 - up) + Math.min(gap, 0.12);
@@ -380,7 +384,7 @@ export class Immersion {
     }
     // A reliable intersection also vetoes a retained hit behind it, even
     // when the nearer surface is too steep to support the chest.
-    const limit = nearest + 0.1;
+    const limit = nearest + hitTolerance;
     const hit = candidates
       .filter((c) => c.range <= limit)
       .sort((a, b) => a.score - b.score)[0];
@@ -403,7 +407,7 @@ export class Immersion {
     }
     if (
       prior &&
-      (distance(prior.p, eye) > limit ||
+      (priorRange > limit ||
         time - prior.time > 200 ||
         !withinMotion(prior.camera, current, 0.14, Math.cos(0.16)))
     )

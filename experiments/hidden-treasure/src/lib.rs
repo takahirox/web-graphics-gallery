@@ -1,5 +1,6 @@
 mod mesh;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 // Gravity-aligned WebXR local space. Positive yaw turns +Z toward +X.
 #[derive(Clone, Copy, Default, Debug)]
@@ -67,6 +68,7 @@ struct Round {
     serial: u32,
     unmapped: bool,
     recovery_source: Option<u32>,
+    conflicting_anchors: BTreeSet<u32>,
     stable: u32,
     settle: f32,
     elapsed: f32,
@@ -105,6 +107,7 @@ impl Round {
             self.stable = self.stable.saturating_add(1);
             if self.ready() {
                 self.recovery_source = None;
+                self.conflicting_anchors.clear();
             }
             return;
         }
@@ -287,7 +290,21 @@ pub fn place(x: f32, y: f32, z: f32, a: f32, anchor_yaw: f32, index: usize) -> u
 }
 #[no_mangle]
 pub fn track(key: u32, x: f32, y: f32, z: f32, a: f32) -> bool {
-    game(|g| g.anchor(key, pose(x, y, z, a)))
+    game(|g| {
+        let valid = g.anchor(key, pose(x, y, z, a));
+        if !valid {
+            if let Some(source) = g.recovery_source {
+                // Either side could be displaced. Require both throughout
+                // settling, even if a retry chooses a different source.
+                g.conflicting_anchors.extend([source, key]);
+            }
+        }
+        valid
+    })
+}
+#[no_mangle]
+pub fn required_anchor(key: u32) -> bool {
+    game(|g| g.recovery_source == Some(key) || g.conflicting_anchors.contains(&key))
 }
 #[no_mangle]
 pub fn remove(index: usize) {
@@ -437,6 +454,25 @@ mod tests {
         assert!(!g.relocalize(k, a));
         let c = g.map.then(g.items[0].world);
         assert!(c.distance(a) < 1e-5 && (c.a - 0.6).abs() < 1e-5);
+    }
+    #[test]
+    fn anchor_conflict_survives_a_change_of_source_until_settled() {
+        start(2);
+        observe(0., 1., 0.);
+        let a = place(0., 0., 0., 0., 0., 0);
+        let b = place(1., 0., 0., 0., 0., 1);
+        reset_space(false, 0., 0., 0., 0.);
+        assert!(relocalize(a, 1.15, 0., 0., 0.));
+        assert!(!track(b, 2., 0., 0., 0.));
+        pause();
+        assert!(relocalize(b, 2., 0., 0., 0.));
+        for _ in 0..5 {
+            assert!(required_anchor(a) && required_anchor(b));
+            assert!(track(a, 1., 0., 0., 0.));
+            assert!(track(b, 2., 0., 0., 0.));
+            tick(30.);
+        }
+        assert!(!required_anchor(a) && !required_anchor(b));
     }
     #[test]
     fn recovery_requires_both_time_and_samples() {
