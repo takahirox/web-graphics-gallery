@@ -162,7 +162,7 @@ export class Immersion {
       listen(space, 'reset', (e) => {
         const m = e.transform?.matrix;
         const valid = rigid(m) && m[5] > 0.9999;
-        g.interrupt();
+        g.interrupt({ spaceChanged: true });
         g.w.reset_space(valid, ...(valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0]));
         // Previously tracked anchors may outlive a reset with no transform.
         // Never manufacture a replacement from the now-unknown mapping.
@@ -380,14 +380,16 @@ export class Immersion {
     if (hit) {
       const tap = g.pending;
       if (!tap) return { hit };
-      // Pitching down shortens the ray to the same floor. Only discount a
-      // shorter range if the nearest hit itself supports the chest and
-      // agrees with the new ray's intersection at the frozen height.
+      // Pitching down shortens the ray to the same floor. Ranking can
+      // prefer a flatter estimate within 2 cm of the nearest intersection.
+      // That intersection must itself support the chest, ruling out walls.
       const down = current.matrix[9];
+      const floorRange = (eye[1] - tap.p[1]) / down;
       const sameFloor =
-        hit.range === nearest &&
         down > 0 &&
-        Math.abs((eye[1] - tap.p[1]) / down - hit.range) <= 0.1;
+        Math.abs(floorRange - hit.range) <= 0.1 &&
+        Math.abs(floorRange - nearest) <= 0.1 &&
+        candidates.some((c) => c.range === nearest && distance(c.p, hit.p) < 0.02);
       return {
         hit,
         blocked:
