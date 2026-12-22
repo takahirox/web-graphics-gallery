@@ -218,10 +218,9 @@ export class Game {
     }
   }
   earlierDepth(p, before) {
-    if (this.xr.depthMode === 'off') return false;
     for (const [id, read] of this.depthReads) {
       if (id >= before || distance(p, read.p) >= blockerRadius) continue;
-      if (this.xr.depthMode !== 'probing' || this.xr.last - read.time <= 200) return true;
+      if (this.xr.depthMode === 'enabled' || this.xr.last - read.time <= 200) return true;
     }
     return false;
   }
@@ -249,7 +248,8 @@ export class Game {
       candidate = null;
     const atBlocker = () =>
       candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
-    if (missing && atBlocker()) candidate = null;
+    // Falling back to hit tests supplies no clearance for a measured veto.
+    if (!measured && atBlocker()) candidate = null;
     this.aim = candidate;
     if (
       !candidate ||
@@ -266,7 +266,7 @@ export class Game {
     // Missing or inconclusive depth must not outrank a pending veto.
     // During negotiation a stalled first sample ages out with hit grace.
     if (candidate && measured) depthReads.set(sequence, { time, p: candidate.p });
-    const waiting = candidate && missing && this.earlierDepth(candidate.p, sequence);
+    const waiting = candidate && !measured && this.earlierDepth(candidate.p, sequence);
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
     if (tap && create) this.provisional = create(candidate);
@@ -298,7 +298,7 @@ export class Game {
       const healthy = measured && results.every((r) => r.healthy);
       const clear = healthy && results.every((r) => r.clearCenter);
       // An earlier read can also have found a blocker since this draw.
-      const obstructed = (measured || missing) && atBlocker();
+      const obstructed = atBlocker();
       const supported = results.every((r) => r.supported) && (!obstructed || clear);
       const current = sequence > this.accepted;
       if (depthReads.delete(sequence)) {

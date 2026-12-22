@@ -379,11 +379,21 @@ export class Immersion {
       .sort((a, b) => a.score - b.score)[0];
     if (hit) {
       const tap = g.pending;
-      // Confirmation uses the frozen pose, which may be behind the new hit.
-      const blockedTap =
-        tap &&
-        (distance(tap.p, eye) > limit || !withinMotion(tap.camera, current, 0.18, Math.cos(0.26)));
-      return { hit, blocked: blockedTap };
+      if (!tap) return { hit };
+      // Pitching down shortens the ray to the same floor. Only discount a
+      // shorter range if the nearest hit itself supports the chest and
+      // agrees with the new ray's intersection at the frozen height.
+      const down = current.matrix[9];
+      const sameFloor =
+        hit.range === nearest &&
+        down > 0 &&
+        Math.abs((eye[1] - tap.p[1]) / down - hit.range) <= 0.1;
+      return {
+        hit,
+        blocked:
+          (distance(tap.p, eye) > limit && !sameFloor) ||
+          !withinMotion(tap.camera, current, 0.18, Math.cos(0.26)),
+      };
     }
     if (
       prior &&
