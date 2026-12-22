@@ -101,6 +101,10 @@ in one area. It is no substitute for checking real surroundings.
   live callback. Allow up to roughly one chest width (22 cm) of aim motion,
   8.5 cm of vertical change, 18 cm and 15° of camera motion. Expire after
   300 ms from observation in XR time or 250 ms from tap in browser time.
+  Pitching down can shorten the hit distance by more than 10 cm. In that
+  case, both the nearest and highest-ranked hits must support placement
+  within 10 cm of where the new ray crosses the tapped surface height.
+  This allows noisy floor estimates while keeping a nearer wall's veto.
   Missing or empty depth cannot override an outstanding obstruction
   check. During startup, a stalled probe ages out after the same 200 ms
   grace period as a lost hit. In preview the room is static, so slow
@@ -153,8 +157,10 @@ in one area. It is no substitute for checking real surroundings.
   a previously verified anchor can supply the mapping from its stored
   world pose and current pose. Require two observations within 100 ms,
   3 cm and about 2.6°, then keep checking that anchor throughout recovery,
-  even if its chest was collected. A failed check discards the tentative
-  mapping and restarts acquisition before creating replacement anchors.
+  even if its chest was collected. Check the mapping against every other
+  available verified anchor, including collected and undo-only chests.
+  A disagreement discards the tentative mapping and restarts acquisition
+  before creating replacement anchors.
   Without a correspondence keep the old round concealed. Unreported
   coherent drift remains possible.
 * Null or emulated viewer poses, hidden sessions, frame gaps over 250 ms
