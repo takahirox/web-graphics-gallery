@@ -1326,6 +1326,30 @@ export async function exerciseXR(page) {
       f.focus = floor;
       f.patch = 55;
       f.depth = 'floor';
+      f.noAnchors = false;
+      f.blocked = true;
+      const attempts = f.rebuilds;
+      await begin();
+      await step(99);
+      check(
+        g.xr.depthMode === 'probing' && g.obstructions.length === 1 && !g.target,
+        'missing foreground veto before fallback ' + f.format,
+      );
+      await step(3);
+      check(g.xr.depthMode === 'off', 'blocked probe did not expire');
+      await expectBlocked('fallback ignored foreground ' + f.format);
+      check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind foreground ' + f.format);
+      f.blocked = false;
+      f.focus = [0.24, 0, 0];
+      await f.device.queue.onSubmittedWorkDone();
+      await step();
+      await click();
+      await step();
+      check(g.count === 1 && f.anchors.size === 1, 'clear spot after fallback ' + f.format);
+      await f.session.end();
+
+      f.noAnchors = true;
+      f.focus = floor;
       await begin();
       await step(3);
       check(
@@ -1351,6 +1375,36 @@ export async function exerciseXR(page) {
     f.depth = 'floor';
     f.gpu = false;
     f.noAnchors = false;
+    for (const depth of [true, false]) {
+      f.ungranted = !depth;
+      f.focus = floor;
+      f.distance = 3.1;
+      f.elevation = 0.45;
+      await begin();
+      await step(8);
+      await f.device.queue.onSubmittedWorkDone();
+      await step();
+      check(g.xr.depthMode === (depth ? 'enabled' : 'off'), 'depth mode before tilt');
+      const eye = g.eye;
+      await click();
+      // Pitch down around the same eye. The new ray hits the floor 15 cm closer.
+      f.elevation += 0.022;
+      f.distance = eye[1] / Math.sin(f.elevation);
+      f.focus = [0, 0, eye[2] - f.distance * Math.cos(f.elevation)];
+      await step();
+      const [anchor] = f.anchors;
+      check(
+        g.count === 1 &&
+          anchor &&
+          floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
+          floor.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
+        'tilt lost frozen floor pose with depth ' + depth,
+      );
+      await f.session.end();
+    }
+    f.ungranted = false;
+    f.focus = floor;
+    f.distance = f.elevation = undefined;
     await begin();
     let resolveAnchor;
     f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
@@ -1600,10 +1654,14 @@ export async function exerciseXR(page) {
     f.origin = [0, 0, 0, 0];
     f.focus = floor;
     f.depth = 'floor';
-    for (const tapDuringGap of [false, true]) {
+    for (const timing of ['no tap', 'during probe', 'after fallback']) {
+      const fallback = timing === 'after fallback';
+      f.noAnchors = !fallback;
+      const attempts = f.rebuilds;
       await begin();
       f.session.depthActive = false;
-      await step(3);
+      // In the fallback case the last probe is still in flight at three seconds.
+      await step(fallback ? 99 : 3);
       check(g.target && g.xr.depthMode === 'probing', 'hit before first sensor frame');
       f.session.depthActive = f.blocked = true;
       const firstDepth = holdReads();
@@ -1611,10 +1669,15 @@ export async function exerciseXR(page) {
       firstDepth.restore();
       f.session.depthActive = false;
       await step();
-      if (tapDuringGap) {
+      if (fallback) {
+        check(g.xr.depthMode === 'off', 'probe still active during tap');
+        // The timeout frame requested depth. Submit a hit-only frame before tapping.
+        await step();
+      }
+      if (timing !== 'no tap') {
         await click();
         await step();
-        check(!g.count && g.pending, 'startup tap overtook first depth read');
+        check(!g.count && g.pending && f.rebuilds === attempts, 'tap overtook depth ' + timing);
       }
       firstDepth.reads[0]();
       await firstBlocker;
@@ -1622,7 +1685,8 @@ export async function exerciseXR(page) {
       f.session.depthActive = true;
       f.blocked = false;
       await step();
-      check(g.target && !g.count, 'clear support after startup gap');
+      if (fallback) await expectBlocked('unmeasured floor cleared delayed veto');
+      else check(g.target && !g.count, 'clear support after startup gap');
       await f.session.end();
     }
     // A stale startup result cannot change the negotiated hunt mode.
