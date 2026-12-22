@@ -163,8 +163,22 @@ export class Immersion {
       listen(space, 'reset', (e) => {
         const m = e.transform?.matrix;
         const valid = rigid(m) && m[5] > 0.9999;
-        g.interrupt({ spaceChanged: true });
-        g.w.reset_space(valid, ...(valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0]));
+        const delta = valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0];
+        g.interrupt({ keepObstructions: valid });
+        g.w.reset_space(valid, ...delta);
+        // Like Round::reset_space, apply the inverse gravity-aligned delta.
+        // Blockers are local points, so the world map won't move them for us.
+        if (valid) {
+          const [x, y, z, angle] = delta;
+          const c = Math.cos(angle),
+            s = Math.sin(angle);
+          for (const blocker of g.obstructions) {
+            const [px, py, pz] = blocker.p;
+            const dx = px - x,
+              dz = pz - z;
+            blocker.p = [c * dx - s * dz, py - y, s * dx + c * dz];
+          }
+        }
         // Previously tracked anchors may outlive a reset with no transform.
         // Never manufacture a replacement from the now-unknown mapping.
         for (const [key, entry] of this.anchors) {
