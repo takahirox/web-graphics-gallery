@@ -109,8 +109,10 @@ in one area. It is no substitute for checking real surroundings.
   copy. An unobstructed no-depth view with no chests needs no continuous
   readback.
 * Optional depth negotiation runs during hiding. A usable frame needs
-  coverage in at least six of 25 distributed probes and at the center
-  in every view. Latch the result by three seconds of tracked time or
+  coverage in at least six of 25 distributed probes and across the full
+  5×5 picking aperture in every view. A hole at the aperture edge can
+  prevent collection, so it delays negotiation without blocking a valid
+  placement hit. Latch the result by three seconds of tracked time or
   **Finish hiding**, whichever comes first. If no usable frame arrives,
   continue without depth. The decision persists through replay. Once
   enabled, a missing sensor frame hides chests and allows up to 200 ms
@@ -124,9 +126,11 @@ in one area. It is no substitute for checking real surroundings.
   clear a pending or known blocker. With a center hole, a tap waits for
   earlier reads within its original deadline. Each measured veto covers
   an 18 cm radius. Samples within 2 cm of a stored point expand its
-  radius to cover the new observation. Editing a chest preserves this
-  evidence while the reference space stays valid. Treasure, shadow and
-  collection visibility retain the stricter per-pixel checks below.
+  radius to cover the new observation. Clear depth within the same 2 cm
+  tolerance retires older evidence there. Clear depth farther away can
+  support a separate hit without erasing the blocker. Pending measurements
+  survive lost hits and chest edits while tracking stays valid. Treasure,
+  shadow and collection visibility retain the stricter per-pixel checks below.
 * Append `?treasureDebug` to the route for console-only rejection reasons,
   ready time, consecutive aim displacement, Place transitions, tap latency
   and dropped inputs. Timings are milliseconds, displacement is millimeters.

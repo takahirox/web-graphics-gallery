@@ -1,5 +1,7 @@
 import { distance, Immersion, placementRadius } from './xr.js';
 export const phases = ['hide', 'pass', 'seek', 'open', 'done'];
+const blockerRadius = 0.18;
+const sameSpot = (a, b) => distance(a, b) < 0.02;
 export class Game {
   constructor(w, renderer, update) {
     Object.assign(this, { w, renderer, device: renderer.device, update, mode: 'home', epoch: 0 });
@@ -44,9 +46,12 @@ export class Game {
     if (this.pending) this.metric('input dropped', 'state changed');
     this.discardAnchor();
     this.pending = this.aim = this.target = null;
-    if (!keepObstructions) this.obstructions = [];
-    this.sequence = this.accepted = 0;
-    this.depthReads = new Map();
+    if (!keepObstructions) {
+      this.obstructions = [];
+      this.depthReads = new Map();
+      this.sequence = 0;
+    }
+    this.accepted = this.sequence;
     this.id = this.lastID = 0;
     this.notice = '';
     this.frames = [];
@@ -193,18 +198,43 @@ export class Game {
     }
     return candidate;
   }
-  rememberBlocker(p) {
+  rememberBlocker(p, sequence) {
     // Coalesce jitter without truncating the 18 cm neighborhood of any
     // measured point. Keep the center fixed so the radius stays bounded.
-    const entry = this.obstructions.find((b) => distance(p, b.p) < 0.02);
-    if (entry) entry.radius = Math.max(entry.radius, 0.18 + distance(p, entry.p));
-    else this.obstructions.push({ p, radius: 0.18 });
+    const entry = this.obstructions.find((b) => sameSpot(p, b.p));
+    if (entry) {
+      entry.radius = Math.max(entry.radius, blockerRadius + distance(p, entry.p));
+      entry.sequence = Math.max(entry.sequence, sequence);
+    } else this.obstructions.push({ p, radius: blockerRadius, sequence });
+  }
+  clearSpot(p, sequence) {
+    // A clear center only supersedes measurements at that spot, even
+    // when it lies inside another obstruction's wider safety radius.
+    this.obstructions = this.obstructions.filter(
+      (b) => b.sequence > sequence || !sameSpot(p, b.p),
+    );
+    for (const [id, read] of this.depthReads) {
+      if (id < sequence && sameSpot(p, read.p)) this.depthReads.delete(id);
+    }
+  }
+  earlierDepth(p, before) {
+    if (this.xr.depthMode === 'off') return false;
+    for (const [id, read] of this.depthReads) {
+      if (id >= before || distance(p, read.p) >= blockerRadius) continue;
+      if (this.xr.depthMode !== 'probing' || this.xr.last - read.time <= 200) return true;
+    }
+    return false;
+  }
+  rejectPlacement() {
+    this.metric('rejected', 'obstructed');
+    this.aim = this.target = null;
+    if (this.pending) this.drop('obstructed');
   }
   // Freeze the displayed pose for validation. Later observations may
   // disprove it but never extend the placement deadline.
   hide(input) {
     const { views, light, rays, create, time } = input;
-    const { w, epoch, pending } = this;
+    const { w, epoch, pending, depthReads } = this;
     const sequence = ++this.sequence;
     const probing = this.mode === 'ar' && this.xr.depthMode === 'probing';
     const measured = views.every((v) => v.depth);
@@ -217,8 +247,8 @@ export class Game {
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
     )
       candidate = null;
-    const nearby = ({ p, radius }) => distance(candidate.p, p) < radius;
-    const atBlocker = () => candidate && this.obstructions.some(nearby);
+    const atBlocker = () =>
+      candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
     if (missing && atBlocker()) candidate = null;
     this.aim = candidate;
     if (
@@ -235,15 +265,8 @@ export class Game {
     }
     // Missing or inconclusive depth must not outrank a pending veto.
     // During negotiation a stalled first sample ages out with hit grace.
-    const earlierDepth = (before = sequence) => {
-      for (const [id, submitted] of this.depthReads) {
-        if (id > this.accepted && id < before && (!probing || time - submitted <= 200))
-          return true;
-      }
-      return false;
-    };
-    if (candidate && measured) this.depthReads.set(sequence, time);
-    const waiting = missing && earlierDepth();
+    if (candidate && measured) depthReads.set(sequence, { time, p: candidate.p });
+    const waiting = candidate && missing && this.earlierDepth(candidate.p, sequence);
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
     if (tap && create) this.provisional = create(candidate);
@@ -269,37 +292,48 @@ export class Game {
       });
     });
     return Promise.all(reads).then((results) => {
-      if (this.epoch !== epoch) return;
-      this.depthReads.delete(sequence);
-      this.covered = false;
+      // Edits and lost candidates retire the UI result. The measurements
+      // remain relevant until tracking or the round is reset.
+      if (this.depthReads !== depthReads) return;
       const healthy = measured && results.every((r) => r.healthy);
-      if (probing && healthy) this.xr.finishProbe(true);
       const clear = healthy && results.every((r) => r.clearCenter);
       // An earlier read can also have found a blocker since this draw.
       const obstructed = (measured || missing) && atBlocker();
       const supported = results.every((r) => r.supported) && (!obstructed || clear);
-      const uncertain = supported && !clear && earlierDepth();
-      if (candidate && sequence > this.accepted && (!missing || probing || !supported)) {
-        // A provisional startup target can stay interactive without
-        // retiring an earlier sensor submission.
-        if (!supported || (!missing && !uncertain)) this.accepted = sequence;
+      const current = sequence > this.accepted;
+      if (depthReads.delete(sequence)) {
+        // Only a measured veto can extend a known blocker or outlive
+        // the draw. Withholding the ring for missing clearance cannot.
+        if (supported && clear) {
+          if (obstructed || depthReads.size) this.clearSpot(candidate.p, sequence);
+        } else if (results.some((r) => r.veto) || (current && !supported && !obstructed)) {
+          this.rememberBlocker(candidate.p, sequence);
+          if (
+            !current &&
+            this.aim &&
+            !this.target?.clear &&
+            distance(this.aim.p, candidate.p) < blockerRadius
+          ) {
+            this.rejectPlacement();
+            this.update();
+          }
+        }
+      }
+      if (this.epoch !== epoch) return;
+      this.covered = false;
+      if (probing && healthy && results.every((r) => r.pickingCovered)) this.xr.finishProbe(true);
+      if (candidate && current && (!missing || probing || !supported)) {
+        this.accepted = sequence;
         if (!supported) {
-          this.metric('rejected', 'obstructed');
-          // A ring withheld solely for missing clearance must not grow
-          // the blocked region as the aim moves across a depth hole.
-          if (measured && (!obstructed || results.some((r) => r.veto)))
-            this.rememberBlocker(candidate.p);
-          this.aim = this.target = null;
-          if (this.pending) this.drop('obstructed');
+          this.rejectPlacement();
         } else if (
           this.aim &&
           (this.mode === 'preview' ||
             (candidate.time + 200 >= this.xr.last && performance.now() - candidate.seen <= 220))
         ) {
           if (!missing) this.lastDepth = time;
-          if (obstructed && clear) this.obstructions = this.obstructions.filter((p) => !nearby(p));
           this.notice = '';
-          this.target = candidate;
+          this.target = { ...candidate, clear };
           if (!this.firstTarget) {
             this.firstTarget = true;
             this.metric('ready ms', performance.now() - this.started);
@@ -313,7 +347,7 @@ export class Game {
       // Keep the frozen pose and its live-frame anchor while earlier reads
       // settle. A hole at the center cannot retire a possible foreground veto.
       const intent = this.pending;
-      if (intent?.validated && !earlierDepth(intent.submitted)) {
+      if (intent?.validated && !this.earlierDepth(intent.p, intent.submitted)) {
         if (this.mode === 'ar' && performance.now() - intent.tap > 250) this.drop('late');
         else {
           this.pending = null;

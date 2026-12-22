@@ -394,7 +394,8 @@ export class Renderer {
       const times = new BigUint64Array(bytes, 1296, 2);
       const result = {
         id,
-        healthy: !!a[320],
+        healthy: !!(a[320] & 1),
+        pickingCovered: !!(a[320] & 2),
         veto: a[321] === 2,
         clearCenter: a[321] === 3,
         supported: (a[321] === 1 || a[321] === 3) && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
