@@ -379,7 +379,11 @@ export class Immersion {
       .sort((a, b) => a.score - b.score)[0];
     if (hit) {
       const tap = g.pending;
-      return { hit, blocked: tap && !withinMotion(tap.camera, current, 0.18, Math.cos(0.26)) };
+      // Confirmation uses the frozen pose, which may be behind the new hit.
+      const blockedTap =
+        tap &&
+        (distance(tap.p, eye) > limit || !withinMotion(tap.camera, current, 0.18, Math.cos(0.26)));
+      return { hit, blocked: blockedTap };
     }
     if (
       prior &&

@@ -43,7 +43,8 @@ export class Game {
     if (this.phase === 'pass' || !this.ready) this.covered = true;
     if (this.pending) this.metric('input dropped', 'state changed');
     this.discardAnchor();
-    this.pending = this.aim = this.target = this.obstruction = null;
+    this.pending = this.aim = this.target = null;
+    this.obstructions = [];
     this.sequence = this.accepted = 0;
     this.depthReads = new Map();
     this.id = this.lastID = 0;
@@ -209,8 +210,10 @@ export class Game {
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
     )
       candidate = null;
-    const atBlocker = () =>
-      candidate && this.obstruction && distance(candidate.p, this.obstruction) < 0.18;
+    // Keep one observation per blocked neighborhood until local clearance
+    // or invalidation. Sweeping across a blocker must not forget its near edge.
+    const nearby = (p) => distance(candidate.p, p) < 0.18;
+    const atBlocker = () => candidate && this.obstructions.some(nearby);
     if (missing && atBlocker()) candidate = null;
     this.aim = candidate;
     if (
@@ -277,7 +280,7 @@ export class Game {
         if (!supported || (!missing && !uncertain)) this.accepted = sequence;
         if (!supported) {
           this.metric('rejected', 'obstructed');
-          if (measured && !obstructed) this.obstruction = candidate.p;
+          if (measured && !obstructed) this.obstructions.push(candidate.p);
           this.aim = this.target = null;
           if (this.pending) this.drop('obstructed');
         } else if (
@@ -286,7 +289,7 @@ export class Game {
             (candidate.time + 200 >= this.xr.last && performance.now() - candidate.seen <= 220))
         ) {
           if (!missing) this.lastDepth = time;
-          if (obstructed && clear) this.obstruction = null;
+          if (obstructed && clear) this.obstructions = this.obstructions.filter((p) => !nearby(p));
           this.notice = '';
           this.target = candidate;
           if (!this.firstTarget) {

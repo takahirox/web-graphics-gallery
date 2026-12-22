@@ -425,6 +425,28 @@ export async function exerciseXR(page) {
       await click();
       await step();
     }
+    async function revisitBlockedFloor() {
+      f.focus = floor;
+      await step(9);
+      check(g.target && g.xr.depthMode === 'enabled', 'floor before blocked sweep');
+      f.blocked = true;
+      for (const x of [0, 0.05, 0.1, 0.15, 0.2]) {
+        f.focus = [x, 0, 0];
+        await step(1, 1000 / 30);
+        check(!g.target, 'foreground during sweep');
+      }
+      f.zeroDepth = true;
+      for (const x of [0.15, 0.1, 0.05, 0]) {
+        f.focus = [x, 0, 0];
+        await step(1, 1000 / 30);
+        check(!g.target && document.querySelector('#action').disabled, 'lost blocker at ' + x);
+      }
+      await expectBlocked('placed at a previously blocked spot during depth gap');
+      await dark();
+      f.blocked = f.zeroDepth = false;
+      await step();
+      check(g.target && !document.querySelector('#action').disabled, 'clear floor after sweep');
+    }
     f.wall = true;
     await step(9);
     check(!g.target && g.phase === 'hide', 'vertical hit');
@@ -449,6 +471,7 @@ export async function exerciseXR(page) {
     await step(3);
     const reticle = await f.read();
     check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
+    await revisitBlockedFloor();
     f.blocked = true;
     await step(2);
     f.blocked = false;
@@ -1080,6 +1103,7 @@ export async function exerciseXR(page) {
     f.format = 'unsigned-short';
     f.depth = 'floor';
     await begin();
+    await revisitBlockedFloor();
     await confirm(floor);
     await confirm([0.8, 0, 0]);
     await click();
@@ -1312,6 +1336,24 @@ export async function exerciseXR(page) {
       await step(2);
       check(g.target && g.ready && g.phase === 'hide', 'immediate ' + reason);
       check(f.planeOnly ? !f.types : f.types.join() === 'plane,point', 'source types');
+      if (reason === 'ungranted') {
+        // The new floor passes the wall cutoff, but the frozen tap is behind both.
+        f.depth = 'floor';
+        f.distance = 2.5;
+        f.elevation = 0.35;
+        await step(9);
+        const nearer = (d) => [0, d * Math.sin(f.elevation), d * Math.cos(f.elevation)];
+        await click();
+        f.hitPoint = nearer(0.2);
+        f.extra = nearer(0.29);
+        await step();
+        check(
+          !g.pending && !g.count && !f.anchors.size && f.rebuilds === attempts,
+          'frozen tap behind nearer intersections',
+        );
+        f.hitPoint = f.extra = f.distance = f.elevation = undefined;
+        await step(9);
+      }
       if (f.unsupported) {
         // Keep the camera fixed. Only the intersection along its ray changes.
         f.depth = 'floor';
