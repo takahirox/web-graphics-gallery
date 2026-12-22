@@ -167,13 +167,11 @@ export class Immersion {
         g.w.reset_space(valid, ...(valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0]));
         // Previously tracked anchors may outlive a reset with no transform.
         // Never manufacture a replacement from the now-unknown mapping.
-        if (!valid) {
-          for (const [key, entry] of this.anchors) {
-            entry.sample = null;
-            if (!entry.verified && !entry.referenceOnly) {
-              safe(() => entry.anchor?.delete());
-              this.anchors.delete(key);
-            }
+        for (const [key, entry] of this.anchors) {
+          entry.sample = null;
+          if (!valid && !entry.verified && !entry.referenceOnly) {
+            safe(() => entry.anchor?.delete());
+            this.anchors.delete(key);
           }
         }
         this.previous = null;
@@ -279,22 +277,33 @@ export class Immersion {
       for (const [key, entry] of this.anchors) {
         const t = entry.verified && observe(entry.anchor);
         if (!t) continue;
-        // Never derive the map from a single post-reset jump. Compare
-        // consecutive observations before starting normal recovery checks.
+        // Select a source after two stable observations, but finish sampling
+        // the frame so the order of the anchors doesn't affect validation.
         const p = xyz(t.position),
           a = yaw(t.matrix);
         const last = entry.sample;
         entry.sample = { p, a, time: this.last };
         if (
+          g.unmapped &&
           last &&
           this.last - last.time <= 100 &&
           distance(last.p, p) < 0.03 &&
-          Math.cos(last.a - a) > 0.999 &&
-          g.w.relocalize(key, ...p, a)
+          Math.cos(last.a - a) > 0.999
         )
-          break;
+          g.w.relocalize(key, ...p, a);
       }
       if (g.unmapped) return false;
+      // A witness may disappear before the source's second observation.
+      // Check every acquisition sample against the proposed map so track()
+      // remembers both sides of each conflict across retries. Still require
+      // live observations below before counting this frame toward settling.
+      let consistent = true;
+      for (const [key, entry] of this.anchors) {
+        const sample = entry.sample;
+        entry.sample = null;
+        if (sample && !g.w.track(key, ...sample.p, sample.a)) consistent = false;
+      }
+      if (!consistent) return false;
     }
     // During settling, even collected and undo-only chests can contradict
     // the proposed map. A missing witness cannot resolve a previous conflict.

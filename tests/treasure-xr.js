@@ -1591,7 +1591,7 @@ export async function exerciseXR(page) {
 
     document.querySelector('#count').value = '2';
     // A collected chest still provides evidence against a displaced active anchor.
-    for (const depth of [true, false]) {
+    async function conflictingAnchors(depth, initialFrames) {
       f.origin = [0, 0, 0, 0];
       f.ungranted = !depth;
       f.depth = 'floor';
@@ -1616,14 +1616,18 @@ export async function exerciseXR(page) {
       const x = firstAnchor.anchorSpace[0];
       f.reset([1, 0, 0, 0], false);
       firstAnchor.anchorSpace[0] = x + 0.15;
-      for (const tracked of [true, false, true]) {
+      for (const [tracked, frames] of [
+        [true, initialFrames],
+        [false, 9],
+        [true, 9],
+      ]) {
         if (tracked) f.anchors.add(collectedAnchor);
         else f.anchors.delete(collectedAnchor);
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i < frames; i++) {
           await step();
           check(
-            !g.ready && !g.id && !g.objects().length && w.status(6) === time,
-            'conflicting anchors revealed X=' + w.item(0, 0) + ' with depth ' + depth,
+            !g.ready && !g.id && !g.objects().length && w.status(5) === 1 && w.status(6) === time,
+            `anchor conflict, initialFrames=${initialFrames}, X=${w.item(0, 0)}, depth=${depth}`,
           );
           await dark();
         }
@@ -1642,6 +1646,11 @@ export async function exerciseXR(page) {
         'failed to reacquire corrected anchors with depth ' + depth,
       );
       await original.end();
+    }
+    for (const depth of [true, false]) {
+      // The witness disappears either before or after source selection.
+      await conflictingAnchors(depth, 1);
+      await conflictingAnchors(depth, 9);
     }
 
     // One verified anchor must keep the reference-only chest aligned even
