@@ -1416,7 +1416,7 @@ export async function exerciseXR(page) {
     f.depth = 'floor';
     f.gpu = false;
     f.noAnchors = false;
-    async function tiltTap(depth, extra) {
+    async function tiltTap(depth, extra, offset = 0.005, slope = 0.16) {
       f.ungranted = !depth;
       f.focus = floor;
       f.distance = 3.1;
@@ -1434,16 +1434,15 @@ export async function exerciseXR(page) {
       f.distance = eye[1] / Math.sin(f.elevation);
       f.focus = [0, 0, eye[2] - f.distance * Math.cos(f.elevation)];
       if (extra) {
-        const offset = 0.005;
         f.extra = [0, offset * Math.sin(f.elevation), f.focus[2] + offset * Math.cos(f.elevation)];
-        if (extra === 'floor') f.extraSlope = 0.16;
+        if (extra === 'floor') f.extraSlope = slope;
       }
       await step();
       f.extra = f.extraSlope = undefined;
       if (extra === 'wall') {
         check(
           !g.pending && !g.count && !f.anchors.size && f.rebuilds === attempts,
-          'tilt ignored nearer wall with depth ' + depth,
+          'tilt ignored nearer wall with depth ' + depth + ' / offset ' + offset,
         );
         await f.session.end();
         return;
@@ -1454,7 +1453,7 @@ export async function exerciseXR(page) {
           anchor &&
           floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
           floor.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
-        'tilt lost frozen floor pose with depth ' + depth + ' / extra ' + extra,
+        `tilt lost frozen floor pose with depth ${depth} / extra ${extra} / offset ${offset}`,
       );
       await f.session.end();
     }
@@ -1462,6 +1461,11 @@ export async function exerciseXR(page) {
       await tiltTap(depth);
       await tiltTap(depth, 'wall');
       await tiltTap(depth, 'floor');
+      // The flatter hit wins below ~29 mm. Both estimates support the same floor.
+      for (const offset of [0.019, 0.021, 0.025, 0.03]) {
+        await tiltTap(depth, 'floor', offset, 0.24);
+        await tiltTap(depth, 'wall', offset);
+      }
     }
     f.ungranted = false;
     f.focus = floor;
@@ -1529,9 +1533,59 @@ export async function exerciseXR(page) {
     check(g.count === 1, 'clear tap lost during short depth gap');
     await f.session.end();
 
+    document.querySelector('#count').value = '2';
+    // A collected chest still provides evidence against a displaced active anchor.
+    for (const depth of [true, false]) {
+      f.origin = [0, 0, 0, 0];
+      f.ungranted = !depth;
+      f.depth = 'floor';
+      await begin();
+      const original = f.session;
+      await confirm(floor);
+      await confirm([0.8, 0, 0]);
+      await step(9);
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      await step(9);
+      check(g.id === 2 && (g.xr.depthMode === 'enabled') === depth, 'second chest visible');
+      await click();
+      await step(67);
+      f.focus = floor;
+      await step(9);
+      check(g.id === 1 && w.status(5) === 1 && f.anchors.size === 2, 'first chest remaining');
+      const time = w.status(6);
+      const [firstAnchor] = f.anchors;
+      const x = firstAnchor.anchorSpace[0];
+      f.reset([1, 0, 0, 0], false);
+      firstAnchor.anchorSpace[0] = x + 0.15;
+      for (let i = 0; i < 9; i++) {
+        await step();
+        check(
+          !g.ready && !g.id && !g.objects().length && w.status(6) === time,
+          'conflicting anchors revealed X=' + w.item(0, 0) + ' with depth ' + depth,
+        );
+        await dark();
+      }
+      firstAnchor.anchorSpace[0] = x;
+      await step(9);
+      check(
+        g.ready &&
+          g.id === 1 &&
+          Math.abs(w.item(0, 0) - 1) < 0.001 &&
+          Math.abs(w.item(1, 0) - 1.8) < 0.001 &&
+          w.status(5) === 1 &&
+          w.status(6) > time &&
+          g.xr.session === original &&
+          (await f.read()).sum > 0,
+        'failed to reacquire corrected anchors with depth ' + depth,
+      );
+      await original.end();
+    }
+
     // One verified anchor must keep the reference-only chest aligned even
     // after the anchor's own chest has been collected.
-    document.querySelector('#count').value = '2';
     const recovery = [];
     for (const depth of [true, false]) {
       f.origin = [0, 0, 0, 0];

@@ -295,12 +295,19 @@ export class Immersion {
       }
       if (g.unmapped) return false;
     }
-    // A collected or undo-only chest can be the sole correspondence for
-    // reference-only chests. It must agree for the entire settling window.
+    // During settling, even collected and undo-only chests can contradict
+    // the proposed map. Only the source and active anchors must stay visible.
     const source = g.w.status(3);
-    if (source && !g.active(source)) {
-      const t = observe(this.anchors.get(source).anchor);
-      if (!t || !g.w.track(source, ...xyz(t.position), yaw(t.matrix))) return false;
+    if (source) {
+      for (const [key, entry] of this.anchors) {
+        if (!entry.verified || g.active(key)) continue;
+        const t = observe(entry.anchor);
+        if (!t) {
+          if (key === source) return false;
+          continue;
+        }
+        if (!g.w.track(key, ...xyz(t.position), yaw(t.matrix))) return false;
+      }
     }
     for (let i = 0; i < g.count; i++) {
       const key = g.w.item(i, 4);
@@ -380,22 +387,19 @@ export class Immersion {
     if (hit) {
       const tap = g.pending;
       if (!tap) return { hit };
-      // Pitching down shortens the ray to the same floor. Ranking can
-      // prefer a flatter estimate within 2 cm of the nearest intersection.
-      // That intersection must itself support the chest, ruling out walls.
+      if (!withinMotion(tap.camera, current, 0.18, Math.cos(0.26))) return { hit, blocked: true };
+      if (distance(tap.p, eye) <= limit) return { hit };
+      // Pitching down shortens the ray to the same floor. Test both hits
+      // against the predicted floor intersection regardless of which wins
+      // the ranking. A nearer wall is never a supporting candidate.
       const down = current.matrix[9];
+      if (down <= 0) return { hit, blocked: true };
       const floorRange = (eye[1] - tap.p[1]) / down;
+      const floor = eye.map((v, i) => v - floorRange * current.matrix[8 + i]);
       const sameFloor =
-        down > 0 &&
-        Math.abs(floorRange - hit.range) <= 0.1 &&
-        Math.abs(floorRange - nearest) <= 0.1 &&
-        candidates.some((c) => c.range === nearest && distance(c.p, hit.p) < 0.02);
-      return {
-        hit,
-        blocked:
-          (distance(tap.p, eye) > limit && !sameFloor) ||
-          !withinMotion(tap.camera, current, 0.18, Math.cos(0.26)),
-      };
+        distance(hit.p, floor) <= 0.1 &&
+        candidates.some((c) => c.range === nearest && distance(c.p, floor) <= 0.1);
+      return { hit, blocked: !sameFloor };
     }
     if (
       prior &&
