@@ -20,7 +20,7 @@ struct Frame {
   reproject: f32,
   probing: f32,
   hasHistory: f32,
-  aim: vec4f, // world-space hit point or viewer forward direction
+  placing: f32, // 2 requires positive clearance of a known blocker
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var sensor: texture_2d<f32>;
@@ -163,20 +163,9 @@ fn covered(uv:vec2f) -> bool {
   let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
   return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && sensorDepth(sensorUV,f.mapping.alignment,false)>0.;
 }
-fn footprintPoint(j:i32) -> vec3f {
-  return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
-}
-fn projectedCoverage(p:vec4f) -> bool {
-  let clip=f.mapping.projection*(f.mapping.view*p);
-  return clip.w>0. && covered(clip.xy/clip.w*vec2f(0.5,-0.5)+0.5);
-}
-// Check the aim, placement footprint and 5×5 picking aperture. Startup
-// needs coverage, not a real surface at the probe distance.
-fn startupCovered() -> bool {
-  if !projectedCoverage(f.aim) {return false;}
-  for(var j=0; j<9; j++){
-    if !projectedCoverage(vec4f(footprintPoint(j),1.)) {return false;}
-  }
+// Match the pixel centers of the 5×5 ID copy in gpu.js. Only negotiation
+// needs this test. A local hole does not invalidate a placement hit.
+fn pickingCovered() -> bool {
   let size=f.viewport.zw;
   let center=floor(size*0.5)+0.5;
   for(var y=-2;y<=2;y++){
@@ -185,6 +174,40 @@ fn startupCovered() -> bool {
     }
   }
   return true;
+}
+fn footprintPoint(j:i32) -> vec3f {
+  return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
+}
+// A runtime hit supplies support. Use raw, valid measurements for a
+// foreground veto, without letting holes erode the entire footprint.
+// -1 foreground, 0 unknown, 1 distant, 2 consistent with the hit.
+fn supportEvidence(p:vec3f) -> i32 {
+  var evidence=0;
+  let sensorPoint=f.mapping.sensorView*vec4f(p,1.);
+  let clip=f.mapping.sensorProjection*sensorPoint;
+  if clip.w>0. {
+    let uv=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
+    let mapped=f.mapping.alignment*vec4f(uv,0,1);
+    let tex=mapped.xy/mapped.w;
+    if all(tex>=vec2f(0)) && all(tex<vec2f(1)) {
+      let q=vec2u(tex*vec2f(textureDimensions(sensor)));
+      let d=f32(textureLoad(sensor,q,0).r)*f.sun.w;
+      if d>minDepth && d<maxDepth {
+        if d+0.10 < -sensorPoint.z {return -1;}
+        evidence=select(2,1,d > -sensorPoint.z+0.30);
+      }
+    }
+  }
+  if f.reproject!=0. {
+    let view=f.mapping.view*vec4f(p,1.);
+    let screen=f.mapping.projection*view;
+    let uv=screen.xy/screen.w*vec2f(0.5,-0.5)+0.5;
+    if screen.w>0. && all(uv>=vec2f(0)) && all(uv<vec2f(1)) {
+      let d=viewerDepthAt(uv,false);
+      if d>0. && d+0.10 < -view.z {return -1;}
+    }
+  }
+  return evidence;
 }
 fn agrees(real:f32, expected:f32, surface:bool) -> bool {
   let gap=real-expected;
@@ -229,16 +252,35 @@ fn inspect(){
     // sensor texels are valid. Count only probes with usable coverage in both.
     if covered(uv) {n++;}
   }
-  // Keep failures across submissions, even when the CPU hasn't mapped the
-  // first failed read yet. Only a new probe or recovery can clear the latch.
-  health[0] &= u32(n>=6u && (f.probing==0. || startupCovered()));
-  var supported = f.hit.w>0. && f.probing==0.;
-  if supported {
-    for(var j=0; j<9; j++){
-      if !visible(footprintPoint(j),true,f.mapping,f.reproject,false) {supported=false;}
+  // Latch failures across hunt submissions until the CPU pauses play.
+  // Report picking coverage separately from overall view health.
+  let usable=u32(n>=6u);
+  if f.placing!=0. {
+    health[0]=usable;
+    if f.probing!=0. && usable!=0u && pickingCovered() {health[0] |= 2u;}
+  }
+  else {health[0] &= usable;}
+  if f.hit.w<=0. {
+    health[1]=0u;
+    return;
+  }
+  var clearCenter=false;
+  var blocked=0;
+  var distant=0;
+  for(var j=0; j<9; j++){
+    let evidence=supportEvidence(footprintPoint(j));
+    if evidence==1 {distant++;}
+    if j==4 {clearCenter=evidence==2;}
+    if evidence<0 {
+      if j==4 {health[1]=2u;return;}
+      blocked++;
     }
   }
-  health[1]=u32(supported);
+  // Distinguish a measured veto from a ring withheld for missing clearance.
+  // 0 withheld, 1 hit alone, 2 measured veto, 3 clear center.
+  var support=select(1u,3u,clearCenter);
+  if f.placing==2. && (usable==0u || !clearCenter) {support=0u;}
+  health[1]=select(support,2u,blocked>=3 || distant>=6);
 }
 fn rotate(v:vec2f,a:f32)->vec2f{
   let c=cos(a);let s=sin(a);
@@ -377,19 +419,21 @@ fn surface(s:Surface,n:vec3f,v:vec3f)->vec3f{
 }
 struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
 @fragment fn shade(s:Surface)->Pixel{
-  if health[0]==0u {discard;}
   let m=s.material;
-  if f.sun.w>0. {
+  if health[0]==0u && m!=11u {discard;}
+  if f.sun.w>0. && m!=11u {
     if !visible(s.world,m>=10u,f.mapping,f.reproject,false) {discard;}
     // A single clear sample cannot reveal a treasure or its shadow. Test the
     // same world point in the prior view so motion doesn't shift the mask.
-    if m!=11u && (f.hasHistory==0. ||
-        !visible(s.world,m>=10u,history.mapping,history.reproject,true)) {discard;}
+    if f.hasHistory==0. ||
+        !visible(s.world,m>=10u,history.mapping,history.reproject,true) {discard;}
   }
   let o=f.objects[s.index];
   if m==11u{
     let r=length(s.local.xz)/f.hit.w;
-    if health[1]==0u || r>1. || (r<0.945 && r>0.06){discard;}
+    if health[1]==0u || health[1]==2u || r>1. || (r<0.945 && r>0.06){discard;}
+    // A thin foreground edge may cover only part of an otherwise usable ring.
+    if f.sun.w>0. && supportEvidence(s.world)<0 {discard;}
     return Pixel(vec4f(0.38,1.,0.85,1.),0u);
   }
   if m==10u{

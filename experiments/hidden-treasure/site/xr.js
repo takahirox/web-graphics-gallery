@@ -11,8 +11,7 @@ const safe = (fn) => {
 const requestAnchor = (create) => Promise.resolve(safe(create)).catch(() => null);
 const retryDelays = [100, 200, 400];
 const probeWindowMs = 3000;
-const probeGraceMs = 250;
-const maxPlacementDistance = 2.5;
+const hitTolerance = 0.1;
 export const placementRadius = 0.139;
 const xyz = (p) => [p.x, p.y, p.z];
 const yaw = (m) => Math.atan2(m[8], m[10]);
@@ -86,7 +85,7 @@ export class Immersion {
     this.game = game;
     this.anchors = new Map();
   }
-  async start(root, resume) {
+  async start(root) {
     if (this.session || this.starting) return;
     this.starting = true;
     const { game: g } = this;
@@ -143,7 +142,14 @@ export class Immersion {
       );
       if (signal.aborted) return;
       this.space = space;
-      const source = await s.requestHitTestSource({ space: viewer });
+      let source;
+      try {
+        source = await s.requestHitTestSource({ space: viewer, entityTypes: ['plane', 'point'] });
+      } catch (error) {
+        if (signal.aborted || (error.name !== 'NotSupportedError' && !(error instanceof TypeError)))
+          throw error;
+        source = await s.requestHitTestSource({ space: viewer });
+      }
       if (signal.aborted) {
         source?.cancel();
         return;
@@ -157,9 +163,31 @@ export class Immersion {
       listen(space, 'reset', (e) => {
         const m = e.transform?.matrix;
         const valid = rigid(m) && m[5] > 0.9999;
-        g.interrupt();
-        g.w.reset_space(valid, ...(valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0]));
-        if (!valid) this.release();
+        const delta = valid ? [m[12], m[13], m[14], yaw(m)] : [0, 0, 0, 0];
+        g.interrupt({ keepObstructions: valid });
+        g.w.reset_space(valid, ...delta);
+        // Like Round::reset_space, apply the inverse gravity-aligned delta.
+        // Blockers are local points, so the world map won't move them for us.
+        if (valid) {
+          const [x, y, z, angle] = delta;
+          const c = Math.cos(angle),
+            s = Math.sin(angle);
+          for (const blocker of g.obstructions) {
+            const [px, py, pz] = blocker.p;
+            const dx = px - x,
+              dz = pz - z;
+            blocker.p = [c * dx - s * dz, py - y, s * dx + c * dz];
+          }
+        }
+        // Previously tracked anchors may outlive a reset with no transform.
+        // Never manufacture a replacement from the now-unknown mapping.
+        for (const [key, entry] of this.anchors) {
+          entry.sample = null;
+          if (!valid && !entry.verified && !entry.referenceOnly) {
+            safe(() => entry.anchor?.delete());
+            this.anchors.delete(key);
+          }
+        }
         this.previous = null;
         g.update();
       });
@@ -174,7 +202,7 @@ export class Immersion {
           })
           .catch(() => {});
       g.renderer.clear();
-      g.enter(resume);
+      g.enter();
       const loop = (time, frame) => {
         if (signal.aborted) return;
         try {
@@ -242,51 +270,175 @@ export class Immersion {
       else this.anchors.set(key, { referenceOnly: true });
     });
   }
+  finishProbe(enabled = false) {
+    if (this.depthMode === 'probing') this.depthMode = enabled ? 'enabled' : 'off';
+  }
+  create(frame, p, a) {
+    const [x, y, z] = p;
+    return requestAnchor(() =>
+      frame.createAnchor(
+        new XRRigidTransform({ x, y, z }, { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) }),
+        this.space,
+      ),
+    );
+  }
   trackAnchors(frame) {
     const { game: g, space } = this;
-    let tracked = true;
-    // Registration clears all mappings, including those retained for undo.
-    // Rebuild each chest when it becomes active in the new reference space.
+    const observe = (anchor) =>
+      (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
+      safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
+    if (g.unmapped) {
+      for (const [key, entry] of this.anchors) {
+        const t = entry.verified && observe(entry.anchor);
+        if (!t) continue;
+        // Select a source after two stable observations, but finish sampling
+        // the frame so the order of the anchors doesn't affect validation.
+        const p = xyz(t.position),
+          a = yaw(t.matrix);
+        const last = entry.sample;
+        entry.sample = { p, a, time: this.last };
+        if (
+          g.unmapped &&
+          last &&
+          this.last - last.time <= 100 &&
+          distance(last.p, p) < 0.03 &&
+          Math.cos(last.a - a) > 0.999
+        )
+          g.w.relocalize(key, ...p, a);
+      }
+      if (g.unmapped) return false;
+      // A witness may disappear before the source's second observation.
+      // Check every acquisition sample against the proposed map so track()
+      // remembers both sides of each conflict across retries. Still require
+      // live observations below before counting this frame toward settling.
+      let consistent = true;
+      for (const [key, entry] of this.anchors) {
+        const sample = entry.sample;
+        entry.sample = null;
+        if (sample && !g.w.track(key, ...sample.p, sample.a)) consistent = false;
+      }
+      if (!consistent) return false;
+    }
+    // During settling, even collected and undo-only chests can contradict
+    // the proposed map. A missing witness cannot resolve a previous conflict.
+    const source = g.w.status(3);
+    if (source) {
+      for (const [key, entry] of this.anchors) {
+        if (!entry.verified || g.active(key)) continue;
+        const t = observe(entry.anchor);
+        if (!t) {
+          if (g.w.required_anchor(key)) return false;
+          continue;
+        }
+        if (!g.w.track(key, ...xyz(t.position), yaw(t.matrix))) return false;
+      }
+    }
     for (let i = 0; i < g.count; i++) {
       const key = g.w.item(i, 4);
       if (!g.active(key)) continue;
       const entry = this.anchors.get(key);
-      if (entry?.referenceOnly) continue;
-      const anchor = entry?.anchor;
-      if (anchor) {
-        const transform =
-          (!frame.trackedAnchors || frame.trackedAnchors.has(anchor)) &&
-          safe(() => pose(frame.getPose(anchor.anchorSpace, space), true));
-        if (!transform || !g.w.track(key, ...xyz(transform.position), yaw(transform.matrix)))
-          tracked = false;
-        continue;
+      // Never create a replacement from a provisional mapping. A later
+      // correction would leave it pinned to the rejected coordinates.
+      if (entry?.referenceOnly || (source && !entry)) continue;
+      if (entry?.anchor) {
+        const t = observe(entry.anchor);
+        if (t) {
+          if (!g.w.track(key, ...xyz(t.position), yaw(t.matrix))) return false;
+          entry.verified = true;
+          continue;
+        }
+        if (entry.verified) return false;
+        if (this.last < entry.deadline) continue;
+        safe(() => entry.anchor.delete());
       }
-      // Only creation can fall back to the validated local mapping.
-      // Replacing the entry also retires any late creation result.
-      const create = !entry || this.last >= entry.retryAt;
-      const expired = entry && this.last >= entry.deadline;
-      if (expired || (create && (!frame.createAnchor || !window.XRRigidTransform))) {
+      // A pending optional anchor supplies no measurements. Keep the
+      // trusted local mapping until creation and the first pose succeed.
+      if (
+        (entry && this.last >= entry.deadline) ||
+        !frame.createAnchor ||
+        !window.XRRigidTransform
+      ) {
         this.anchors.set(key, { referenceOnly: true });
-        continue;
-      }
-      tracked = false;
-      if (create) {
-        const [x, y, z, a] = [0, 1, 2, 6].map((j) => g.w.item(i, j));
-        const transform = new XRRigidTransform(
-          { x, y, z },
-          { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) },
-        );
-        this.attach(
-          key,
-          requestAnchor(() => frame.createAnchor(transform, space)),
-          entry,
-        );
+      } else if (!entry || this.last >= entry.retryAt) {
+        const p = [0, 1, 2].map((j) => g.w.item(i, j));
+        this.attach(key, this.create(frame, p, g.w.item(i, 6)), entry);
       }
     }
-    return tracked;
+    return true;
+  }
+  support(frame, current, time) {
+    const { game: g, source, space } = this;
+    const { eye } = current;
+    const prior = g.aim;
+    // Ignore rejected background hits beyond the retained surface's tolerance.
+    const priorRange = prior ? distance(prior.p, eye) : Infinity;
+    const candidates = [];
+    let nearest = Infinity;
+    let blocked = false;
+    for (const result of safe(() => frame.getHitTestResults(source)) ?? []) {
+      const t = safe(() => pose(result.getPose(space)));
+      if (!t) {
+        g.metric('rejected', 'pose');
+        continue;
+      }
+      const p = xyz(t.position);
+      const range = distance(p, eye);
+      nearest = Math.min(nearest, range);
+      const foreground = range <= priorRange + hitTolerance;
+      const gap = prior ? distance(p, prior.p) : Infinity;
+      const associated = gap < 0.18 && Math.abs(p[1] - prior.p[1]) < 0.085;
+      const up = t.matrix[5];
+      if (
+        up < (associated ? 0.9 : 0.94) ||
+        range < (associated ? 0.16 : 0.2) ||
+        range > (associated ? 3.9 : 3.6)
+      ) {
+        blocked ||= foreground && (up < 0.8 || range < 0.16 || range > 3.9);
+        g.metric('rejected', 'normal or range');
+        continue;
+      }
+      if (!g.w.clear_spot(...p, g.slot)) {
+        g.metric('rejected', 'clearance');
+        blocked ||= foreground;
+        continue;
+      }
+      const score = range + (1 - up) + Math.min(gap, 0.12);
+      candidates.push({ p, range, score, yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]) });
+    }
+    // A reliable intersection also vetoes a retained hit behind it, even
+    // when the nearer surface is too steep to support the chest.
+    const limit = nearest + hitTolerance;
+    const hit = candidates
+      .filter((c) => c.range <= limit)
+      .sort((a, b) => a.score - b.score)[0];
+    if (hit) {
+      const tap = g.pending;
+      if (!tap) return { hit };
+      if (!withinMotion(tap.camera, current, 0.18, Math.cos(0.26))) return { hit, blocked: true };
+      if (distance(tap.p, eye) <= limit) return { hit };
+      // Pitching down shortens the ray to the same floor. Test both hits
+      // against the predicted floor intersection regardless of which wins
+      // the ranking. A nearer wall is never a supporting candidate.
+      const down = current.matrix[9];
+      if (down <= 0) return { hit, blocked: true };
+      const floorRange = (eye[1] - tap.p[1]) / down;
+      const floor = eye.map((v, i) => v - floorRange * current.matrix[8 + i]);
+      const sameFloor =
+        distance(hit.p, floor) <= 0.1 &&
+        candidates.some((c) => c.range === nearest && distance(c.p, floor) <= 0.1);
+      return { hit, blocked: !sameFloor };
+    }
+    if (
+      prior &&
+      (priorRange > limit ||
+        time - prior.time > 200 ||
+        !withinMotion(prior.camera, current, 0.14, Math.cos(0.16)))
+    )
+      blocked = true;
+    return { blocked: blocked || candidates.length > 0 };
   }
   frame(time, frame) {
-    const { session: s, game: g, space, source, binding } = this;
+    const { session: s, game: g, space, binding } = this;
     this.useAnchors ??= !!frame.createAnchor;
     if (
       this.depthMode === 'probing' &&
@@ -314,11 +466,9 @@ export class Immersion {
     // retires both that pose and all outstanding observations via the epoch.
     if (g.ready) this.settling = null;
     else if (good) {
-      if (this.settling?.epoch !== g.epoch)
-        this.settling = { epoch: g.epoch, pose: current };
+      if (this.settling?.epoch !== g.epoch) this.settling = { epoch: g.epoch, pose: current };
       else good = withinMotion(this.settling.pose, current, 0.05, Math.cos(Math.PI / 30));
     }
-    const draining = this.depthMode === 'probing' && this.probeMs >= probeWindowMs;
     const views = viewer.views.map((v, index) => {
       const sub = binding.getViewSubImage(this.layer, v),
         descriptor = sub.getViewDescriptor();
@@ -327,8 +477,9 @@ export class Immersion {
         view: v.transform.inverse.matrix,
         projection: v.projectionMatrix,
       };
-      const noDepth = this.depthMode === 'off';
-      const depth = noDepth || draining
+      const privateView = g.phase === 'pass' || g.phase === 'done';
+      const noDepth = privateView || this.depthMode === 'off';
+      const depth = noDepth
         ? null
         : safe(() => {
             if (s.depthActive === false) return null;
@@ -342,7 +493,7 @@ export class Immersion {
       if (
         !rigid(camera.view) ||
         !matrix(camera.projection) ||
-        (!depth && this.depthMode === 'enabled')
+        (!noDepth && !depth && this.depthMode === 'enabled' && g.phase !== 'hide')
       )
         good = false;
       return {
@@ -359,86 +510,38 @@ export class Immersion {
         z: sub.depthStencilTexture.createView(descriptor),
       };
     });
-    if (good && !g.manual && this.useAnchors) good = this.trackAnchors(frame);
+    if (good && this.useAnchors) good = this.trackAnchors(frame);
+    if (g.unmapped) good = false;
     if (!good) {
       g.interrupt();
       for (const v of views) g.renderer.draw({ ...v, noDepth: false, depth: null });
       return;
     }
-    // Hold the survey behind a blank layer while testing actual usable pixels.
-    // Both outcomes are latched for the session. Loss after success always
-    // pauses play, even if it lasts longer than this startup budget.
+    g.w.observe(...eye);
     if (this.depthMode === 'probing') {
-      const epoch = g.epoch;
-      if (this.probeEpoch !== epoch) {
-        this.probeEpoch = epoch;
-        this.pendingProbes = 0;
-      }
       this.probeMs += dt;
-      // Missing frames can overtake a usable readback. Give in-flight probes
-      // one GPU stall interval to finish, then retire them by leaving probing.
-      if (draining) {
-        for (const v of views) g.renderer.draw(v);
-        if (!this.pendingProbes || this.probeMs >= probeWindowMs + probeGraceMs) {
-          this.pendingProbes = 0;
-          this.depthMode = 'off';
-          g.update();
-        }
-        return;
-      }
-      this.pendingProbes++;
-      g.renderer.resetHealth();
-      // The hit source follows viewer-space -Z, which need not project to
-      // the middle of an XRView. Use the hit for per-eye parallax if present.
-      const hit = safe(() => pose(frame.getHitTestResults(source)[0]?.getPose(space)));
-      const forward = [-devicePose.matrix[8], -devicePose.matrix[9], -devicePose.matrix[10]];
-      const aim = hit ? [...xyz(hit.position), 1] : [...forward, 0];
-      // Probe the smallest projected chest footprint along the hit ray.
-      // A close surface or a missing hit shouldn't rule out usable depth.
-      const center = eye.map((x, i) => x + forward[i] * maxPlacementDistance);
-      const footprint = [...center, placementRadius];
-      const reads = views.map((v) =>
-        g.renderer.draw({ ...v, blank: true, aim, hit: footprint, light: this.light, rays: 2 }),
-      );
-      const currentProbe = () =>
-        s === this.session && epoch === g.epoch && this.depthMode === 'probing';
-      return Promise.all(reads).then(
-        (results) => {
-          if (!currentProbe()) return;
-          this.pendingProbes--;
-          if (results.every((r) => r.healthy)) {
-            this.pendingProbes = 0;
-            this.depthMode = 'enabled';
-          } else if (this.probeMs >= probeWindowMs && !this.pendingProbes) this.depthMode = 'off';
-          g.update();
-        },
-        (error) => {
-          if (currentProbe()) throw error;
-        },
-      );
+      if (this.probeMs >= probeWindowMs) this.finishProbe();
     }
     this.budget.sample(dt);
     smooth(this.light, this.probe, frame, space, dt);
-    let hit;
-    if (g.aiming) {
-      const result = safe(() => frame.getHitTestResults(source)[0]);
-      const t = result && safe(() => pose(result.getPose(space), true));
-      if (t) {
-        const p = xyz(t.position);
-        if (distance(p, eye) < maxPlacementDistance && distance(p, eye) > 0.23) {
-          hit = {
-            p,
-            yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]),
-            anchorYaw: yaw(t.matrix),
-          };
-          if (this.useAnchors)
-            hit.create = () =>
-              requestAnchor(() =>
-                result.createAnchor ? result.createAnchor() : frame.createAnchor(t, space),
-              );
-        }
-      }
-    }
-    return g.render({ views, eye, dt, hit, light: this.light, rays: this.budget.rays });
+    const support = g.ready && g.aiming ? this.support(frame, current, time) : {};
+    // Anchor creation must occur inside the live XR callback, at the
+    // displayed filtered position, even if this frame has no hit result.
+    const create =
+      this.useAnchors &&
+      frame.createAnchor &&
+      window.XRRigidTransform &&
+      (({ p, yaw }) => this.create(frame, p, yaw));
+    return g.render({
+      views,
+      eye,
+      dt,
+      time,
+      ...support,
+      current,
+      create,
+      light: this.light,
+      rays: this.budget.rays,
+    });
   }
 }

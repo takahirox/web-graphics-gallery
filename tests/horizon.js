@@ -200,8 +200,13 @@ async function desktop() {
   await page.keyboard.press('Space');
   await step(page);
   assert.equal((await state(page))[16], 1);
-  await page.getByRole('button', { name: 'Resume' }).click();
+  // Keep using the focused keyboard control. A pointer click waits for
+  // stable presentation frames behind the simulated SwiftShader ticks.
+  const resume = page.getByRole('button', { name: 'Resume' });
+  assert.ok(await resume.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press('Enter');
   await step(page);
+  assert.equal((await state(page))[16], 0);
   await handbrake(page);
   await page.keyboard.press('r');
   await step(page, 13, 250);

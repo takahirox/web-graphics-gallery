@@ -54,7 +54,9 @@ export function installXR() {
       if (name === 'local') f.space = v;
       return v;
     }
-    requestHitTestSource() {
+    requestHitTestSource(options) {
+      f.types = options.entityTypes;
+      if (f.planeOnly && f.types) throw new DOMException('planes only', 'NotSupportedError');
       return {
         cancel() {
           f.cancels++;
@@ -95,6 +97,10 @@ export function installXR() {
     },
   });
   const descriptor = () => ({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 });
+  function getDepthInformation(view) {
+    f.depthReads++;
+    return view.eye === 'right' && f.missingRight ? null : f.sensor;
+  }
   window.XRGPUBinding = class {
     constructor(s, d) {
       if (s !== f.session) throw Error('Wrong session');
@@ -114,18 +120,17 @@ export function installXR() {
       f.z = texture(depthStencilFormat);
       return {};
     }
-    getViewSubImage(layer) {
+    getViewSubImage(layer, view) {
       if (layer !== f.layer || !layer.blendTextureSourceAlpha) throw Error('Invalid layer');
       return {
         viewport: { x: 24, y: 20, width: 256, height: 208 },
         colorTexture: f.color,
         depthStencilTexture: f.z,
-        getViewDescriptor: descriptor,
+        getViewDescriptor: () => ({ ...descriptor(), baseArrayLayer: view.eye === 'right' ? 0 : 1 }),
       };
     }
-    getDepthInformation() {
-      f.depthReads++;
-      return f.sensor;
+    getDepthInformation(view) {
+      return getDepthInformation(view);
     }
   };
   Object.defineProperty(window, 'XRRigidTransform', {
@@ -139,14 +144,19 @@ export function installXR() {
     async createAnchor({ position, orientation }, space) {
       f.rebuilds++;
       if (space !== f.space || f.noAnchors || f.rejectAnchors) throw Error('Cannot rebuild');
+      // Capture in physical coordinates so a reset updates anchor poses too.
+      const [x, y, z, a0] = f.origin;
+      const dx = position.x - x,
+        dz = position.z - z;
+      const anchorSpace = [
+        dx * Math.cos(a0) - dz * Math.sin(a0),
+        position.y - y,
+        dz * Math.cos(a0) + dx * Math.sin(a0),
+        2 * Math.atan2(orientation.y, orientation.w) - a0,
+      ];
       if (f.anchorDelay) await f.anchorDelay;
       const a = {
-        anchorSpace: {
-          fixed: transform(
-            [position.x, position.y, position.z],
-            2 * Math.atan2(orientation.y, orientation.w),
-          ),
-        },
+        anchorSpace,
         delete() {
           if (f.anchors.delete(a)) f.deletes++;
         },
@@ -156,44 +166,33 @@ export function installXR() {
     },
     getViewerPose(space) {
       if (space !== f.space) throw Error('Space changed');
-      return f.nullPose
-        ? null
-        : { views: [f.view], transform: f.view.transform, emulatedPosition: f.emulated };
+      if (f.nullPose) return null;
+      const views = f.stereo ? ['left', 'right'].map((eye) => ({ ...f.view, eye })) : [f.view];
+      return { views, transform: f.view.transform, emulatedPosition: f.emulated };
     },
     getPose(a) {
       if (f.lostAnchor) return null;
-      if (a.fixed) return { transform: a.fixed };
-      return { transform: transform(local([a[0] + (f.drift ?? 0), a[1], a[2]])) };
+      return {
+        transform: transform(local([a[0] + (f.drift ?? 0), a[1], a[2]]), f.origin[3] + a[3]),
+      };
     },
     get trackedAnchors() {
       return f.anchors;
     },
-    getDepthInformation() {
-      f.depthReads++;
-      return f.sensor;
-    },
+    getDepthInformation,
     getHitTestResults() {
       if (f.noHit) return [];
-      return [
-        {
-          getPose: () => ({
-            transform: transform(local(f.focus), f.origin[3] + (f.hitYaw ?? 0), f.wall ? 1.57 : 0),
-          }),
-          createAnchor: async () => {
-            if (f.noAnchors || f.rejectAnchors) throw Error('Cannot attach');
-            const anchorSpace = f.focus.slice();
-            if (f.anchorDelay) await f.anchorDelay;
-            const a = {
-              anchorSpace,
-              delete() {
-                if (f.anchors.delete(a)) f.deletes++;
-              },
-            };
-            f.anchors.add(a);
-            return a;
-          },
-        },
-      ];
+      const hit = (point, slope) => ({
+        getPose: () => ({
+          transform: transform(local(point), f.origin[3] + (f.hitYaw ?? 0), slope),
+          emulatedPosition: f.fakeHit,
+        }),
+      });
+      const hits = f.dropPrimary
+        ? []
+        : [hit(f.hitPoint ?? f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
+      if (f.extra) hits.unshift(hit(f.extra, f.extraSlope ?? 1.57));
+      return hits;
     },
   };
   f.reset = (origin, known) => {
@@ -237,11 +236,12 @@ export function installXR() {
             : 3.2;
           if (f.blocked || f.depth === 'near' || (f.depth === 'partial' && k < (f.edge ?? 64)))
             d = 0.42;
-          if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid') d = 0;
+          if ((f.depth === 'hole' && Math.abs(k - 64) < 7) || f.depth === 'invalid' || f.zeroDepth)
+            d = 0;
           if (f.depth === 'stripes' && k % 60 === 0) d = 0;
-          if (f.centerDepth != null && k >= 46 && k < 82 && j >= 38 && j < 66)
-            d = f.centerDepth;
+          if (f.centerDepth != null && k >= 46 && k < 82 && j >= 38 && j < 66) d = f.centerDepth;
           if (f.patch != null && k >= f.patch && k < f.patch + 8 && j >= 48 && j < 56) d = 0;
+          if (f.noise && floor) d = (j + k) % 7 ? d + 0.044 * Math.sin(j * k) : 0;
           data[j * width + k] = integer ? Math.round(d * 1000) : d;
         }
       const alignment = identity();
@@ -346,16 +346,26 @@ export async function exerciseXR(page) {
       check(!left && !right, 'leaked pixels ' + left + '/' + right);
     };
     const step = f.step;
+    async function expectBlocked(message) {
+      const action = document.querySelector('#action');
+      check(!g.target && action.disabled, message);
+      action.click();
+      await step();
+      check(!g.target && !g.pending && !g.count, message);
+    }
     // Hold delivery of the real GPU results without delaying XR submissions.
     function holdReads() {
       const draw = g.renderer.draw;
       const reads = [];
+      const hits = [];
       g.renderer.draw = (args) => {
+        hits.push(args.hit);
         const result = draw.call(g.renderer, args);
         return new Promise((resolve) => reads.push(() => resolve(result)));
       };
       return {
         reads,
+        hits,
         restore() {
           g.renderer.draw = draw;
         },
@@ -371,9 +381,7 @@ export async function exerciseXR(page) {
         const next = step();
         reads[i]();
         await previous;
-        // Successful anchored placement starts its own pose stability window.
-        const settling = g.phase === 'hide' && g.xr.useAnchors && !g.pending && expected();
-        check(g.ready || settling, label + ' stalled');
+        check(g.ready, label + ' stalled');
         previous = next;
       }
       check(g.ready && !g.pending && expected(), label + ' failed during continuous reads');
@@ -411,104 +419,403 @@ export async function exerciseXR(page) {
       await window.checkOverlay();
       check(g.xr.session === session && g.phase === phase, 'progress tap ended ' + phase);
     }
-    const points = [
-      [0, 0, 0],
-      [1.8, 0, 0],
-      [0.65, 0, 1],
-    ];
-    async function rejectStaleHit() {
-      const start = f.focus;
-      const marks = w.status(3),
-        chests = g.count,
-        anchors = f.anchors.size;
-      for (const failure of ['patch', 'missing', 'moved']) {
-        await click();
-        const { reads, restore } = holdReads();
-        const first = step();
-        const second = step();
-        reads[0]();
-        await first;
-        check(g.pending?.p && g.frames[0].batchSize === 2, 'waiting for surface confirmation');
-        f.patch = failure === 'patch' ? 60 : undefined;
-        f.noHit = failure === 'missing';
-        if (failure === 'moved') f.focus = [start[0] + 0.06, start[1], start[2]];
-        const third = step();
-        restore();
-        reads[2]();
-        await third;
-        check(g.frames[2].supported === (failure === 'moved'), 'surface fixture ' + failure);
-        reads[1]();
-        await second;
-        check(g.ready && !g.pending && !g.target, 'stale surface accepted ' + failure);
-        f.focus = start;
-        f.patch = undefined;
-        f.noHit = false;
-        await step(2);
-        check(
-          g.target && w.status(3) === marks && g.count === chests && f.anchors.size === anchors,
-          'changed marks, chests or anchors without a fresh tap ' + failure,
-        );
-      }
-    }
-    async function confirm(p, delayed = false) {
+    const floor = [0, 0, 0];
+    const exchange = [1.4, 0, 1];
+    async function confirm(p) {
       f.focus = p;
       await step(9);
-      if (delayed) {
-        if (g.xr.depthMode === 'enabled') await rejectStaleHit();
-        if (g.surveying) await delayedTap('mark A', () => w.status(3) === 1);
-        else await delayedTap('place', () => g.count === 1);
-        return;
-      }
       await click();
       await step();
     }
-    async function survey(ps = points, delayed = false) {
-      f.depth = 'floor';
-      for (const [i, p] of ps.entries()) await confirm(p, delayed && i === 0);
+    async function delayedCenterVeto() {
+      f.focus = floor;
+      f.distance = 0.45;
+      await step(9);
+      for (const holeFirst of [false, true]) {
+        const held = holdReads();
+        f.centerDepth = 0.21;
+        const veto = step();
+        f.patch = 60;
+        await click();
+        const hole = step();
+        held.restore();
+        if (holeFirst) {
+          held.reads[1]();
+          await hole;
+          check(!g.count && g.pending, 'footprint overrode pending center veto');
+        }
+        held.reads[0]();
+        await veto;
+        if (!holeFirst) {
+          held.reads[1]();
+          await hole;
+        }
+        await expectBlocked('placed through foreground with missing center');
+        check(!f.anchors.size, 'retained anchor after center veto');
+        f.patch = f.centerDepth = undefined;
+        await step();
+        check(g.target, 'center clearance after delayed veto');
+      }
+      f.centerDepth = 0.21;
+      await step();
+      check(!g.target, 'foreground at origin');
+      f.focus = [0.16, 0, 0];
+      f.centerDepth = undefined;
+      await step();
+      check(g.target, 'clear floor beside foreground');
+      f.focus = floor;
+      f.centerDepth = 0.21;
+      f.patch = 60;
+      await step();
+      await expectBlocked('neighboring clearance erased foreground at origin');
+      await dark();
+      f.patch = f.centerDepth = undefined;
+      await step();
+      check(g.target && !f.anchors.size, 'clearance at origin');
+      await interruptedVeto('wall');
+      f.distance = undefined;
+    }
+    async function depthAcrossViewsAndReset() {
+      f.distance = 0.45;
+      f.stereo = true;
+      await begin();
+      await step(9);
+      const attempts = f.rebuilds;
+      check(g.target && g.xr.depthMode === 'enabled', 'initial stereo floor');
+      f.centerDepth = 0.21;
+      f.missingRight = true;
+      await step();
+      check(!g.target, 'left eye missed foreground');
+      f.missingRight = false;
+      f.patch = 60;
+      await step(3);
+      await expectBlocked('center holes erased left-eye veto');
+      check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind left-eye blocker');
+      f.patch = f.centerDepth = undefined;
+      await step();
+      check(g.target, 'stereo clearance delayed');
+
+      // A tap on an inconclusive frame must wait for the one eye with data.
+      const held = holdReads();
+      f.missingRight = true;
+      f.centerDepth = 0.21;
+      const veto = step();
+      held.restore();
+      f.missingRight = false;
+      f.patch = 60;
+      await click();
+      await step();
+      check(g.pending && !g.count, 'tap overtook pending left-eye veto');
+      for (const release of held.reads) release();
+      await veto;
+      await expectBlocked('lost delayed left-eye veto');
+      check(!f.anchors.size, 'retained provisional anchor after left-eye veto');
+      f.patch = f.centerDepth = undefined;
+      f.stereo = false;
+      await step();
+      check(g.target, 'clearance after left-eye veto');
+
+      f.centerDepth = 0.21;
+      await step();
+      check(!g.target, 'missing foreground before reset');
+      const beforeReset = f.rebuilds;
+      f.reset([1, 0.2, -0.5, 0.81], true);
+      f.patch = 60;
+      await step(12);
+      check(g.ready && g.xr.depthMode === 'enabled', 'did not recover after known reset');
+      await expectBlocked('known reset erased foreground');
+      check(f.rebuilds === beforeReset && !f.anchors.size, 'anchor behind reset blocker');
+      f.patch = f.centerDepth = undefined;
+      await step();
+      await click();
+      await step();
+      check(g.count === 1 && f.anchors.size === 1, 'clear hit delayed after reset');
+      await f.session.end();
+      f.origin = [0, 0, 0, 0];
+      f.distance = undefined;
+    }
+    async function interruptedVeto(interruption) {
+      const count = g.count;
+      const firstX = count && w.item(0, 0);
+      const anchors = f.anchors.size;
+      const action = document.querySelector('#action');
+      for (const tapEarly of [false, true]) {
+        const held = holdReads();
+        f.centerDepth = 0.21;
+        const veto = step();
+        held.restore();
+        if (interruption === 'move') await click('move');
+        else {
+          f.wall = true;
+          await step();
+          f.wall = false;
+        }
+        f.patch = 60;
+        await step();
+        if (tapEarly) {
+          action.click();
+          await step();
+        }
+        held.reads[0]();
+        await veto;
+        check(!g.target && action.disabled, 'lost pending veto after ' + interruption);
+        action.click();
+        await step();
+        check(
+          !g.target &&
+            !g.pending &&
+            g.count === count &&
+            f.anchors.size === anchors &&
+            (!count || w.item(0, 0) === firstX),
+          'placed through delayed foreground after ' + interruption,
+        );
+        f.patch = f.centerDepth = undefined;
+        await step();
+        check(g.target && !action.disabled, 'clearance after interrupted veto');
+        if (interruption === 'move') {
+          await click('cancel');
+          await step();
+        }
+      }
+    }
+    async function recoverAtBlocker() {
+      const attempts = f.rebuilds;
+      const mode = g.xr.depthMode;
+      for (const event of ['repair', 'nullPose']) {
+        const label = event + ' / ' + mode + ' / ' + f.session.depthDataFormat;
+        if (mode === 'enabled') {
+          check(g.target, 'initial floor before ' + label);
+          f.centerDepth = 0.42;
+          await step(2);
+          f.centerDepth = 0;
+          await expectBlocked('missing initial blocker ' + label);
+          // A clear read from before the interruption must not clear the
+          // measured veto when it finally arrives after recovery.
+          f.centerDepth = undefined;
+        }
+        const held = holdReads();
+        const stale = step();
+        held.restore();
+        f.centerDepth = 0;
+        if (event === 'repair') await click('repair');
+        else {
+          f.nullPose = true;
+          await step();
+          f.nullPose = false;
+        }
+        check(!g.ready, 'did not pause ' + label);
+        await step(9);
+        check(g.ready && g.xr.depthMode === mode, 'did not recover ' + label);
+        await expectBlocked('lost blocker after ' + label);
+        held.reads[0]();
+        await stale;
+        await expectBlocked('stale clearance after ' + label);
+        check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind blocker ' + label);
+        f.centerDepth = undefined;
+        await step();
+        if (mode === 'enabled') check(g.target, 'fresh clearance after ' + label);
+        else await expectBlocked('hit-only clearance after ' + label);
+      }
+    }
+    async function revisitBlockedFloor() {
+      f.focus = floor;
+      await step(9);
+      check(g.target && g.xr.depthMode === 'enabled', 'floor before blocked sweep');
+      await recoverAtBlocker();
+      f.blocked = true;
+      const sweep = [0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.17, 0.179];
+      for (const x of sweep) {
+        f.focus = [x, 0, 0];
+        await step(1, 1000 / 30);
+        check(!g.target, 'foreground during sweep');
+      }
+      f.zeroDepth = true;
+      f.focus = [0.181, 0, 0];
+      await step(1, 1000 / 30);
+      await expectBlocked('lost blocker after 2 mm at sweep boundary');
+      f.zeroDepth = false;
+      f.focus = [0.2, 0, 0];
+      await step(1, 1000 / 30);
+      check(!g.target, 'foreground at far edge');
+      f.zeroDepth = true;
+      for (const x of [0.15, 0.1, 0.05, 0]) {
+        f.focus = [x, 0, 0];
+        await step(1, 1000 / 30);
+        check(!g.target && document.querySelector('#action').disabled, 'lost blocker at ' + x);
+      }
+      await expectBlocked('placed at a previously blocked spot during depth gap');
+      await dark();
+      f.blocked = f.zeroDepth = false;
+      await step();
+      check(g.target && !document.querySelector('#action').disabled, 'clear floor after sweep');
+      // Recheck each blocked spot before testing an unrelated sensor gap.
+      for (const x of [...sweep, 0.2, 0]) {
+        f.focus = [x, 0, 0];
+        await step(3);
+        check(g.target, 'clear floor at ' + x);
+      }
+    }
+    async function editAtBlocker() {
+      f.focus = [0.5, 0, 0];
+      f.distance = 0.45;
+      await step(9);
+      await interruptedVeto('move');
+      f.distance = undefined;
+      await step(9);
+      check(g.count === 1 && g.target, 'second spot before editing');
+      const firstX = w.item(0, 0);
+      f.blocked = true;
+      await step();
+      check(!g.target, 'foreground before editing');
+      f.blocked = false;
+      f.zeroDepth = true;
+      for (const edit of [null, 'move', 'cancel']) {
+        if (edit) await click(edit);
+        await step();
+        const action = document.querySelector('#action');
+        check(!g.target && action.disabled, 'lost obstruction during ' + edit);
+        action.click();
+        await step();
+        check(!g.pending && g.count === 1 && w.item(0, 0) === firstX, 'placed during ' + edit);
+      }
+      f.zeroDepth = false;
+      await step();
+      check(g.target && !document.querySelector('#action').disabled, 'clear floor after editing');
     }
     f.wall = true;
     await step(9);
-    check(!g.target, 'vertical hit');
-    await overlay('survey');
+    check(!g.target && g.phase === 'hide', 'vertical hit');
+    await overlay('hide');
     f.wall = false;
-    await survey(points, true);
-    check(g.phase === 'hide', 'survey');
-    // This crop covers the aim, picking aperture and landmark but clips the chest.
-    // After negotiation, even a prolonged crop must never bypass occlusion.
-    const croppedPlacement = { shift: 0.47, elevation: 1.4, distance: 1.6, depth: 'floor' };
-    f.focus = points[0];
-    Object.assign(f, croppedPlacement);
-    await step(115);
+    f.elevation = 0.45;
+    f.distance = 3.1;
+    f.slope = 0.27;
+    f.extra = floor;
+    await step(9);
+    check(g.target && (await f.read()).sum > 0, 'shallow second hit');
+    f.extra = [0, 0, 0.7];
+    await step();
+    check(!g.target, 'nearer wall');
+    f.extra = null;
+    f.elevation = f.distance = f.slope = undefined;
+    f.blocked = true;
+    await step(9);
     await dark();
-    check(
-      g.xr.depthMode === 'enabled' && g.ready && !g.target && document.getElementById('action').disabled,
-      'clipped placement after depth negotiation',
-    );
-    f.shift = 0;
-    await step(9);
-    check(g.target && (await f.read()).sum > 0, 'restored placement coverage');
-    // At this grazing angle the nearest depth in the 3×3 filter is
-    // foreground relative to the hit. No reticle survives clipping.
-    for (const blocked of [false, true]) {
-      f.blocked = blocked;
-      f.elevation = blocked ? 0.83 : 0.5;
-      f.distance = blocked ? 0.85 : 2.2;
-      await step(9);
-      await dark();
-      check(
-        g.ready && !g.target && document.getElementById('action').disabled,
-        blocked ? 'foreground blocker' : 'hidden grazing reticle',
-      );
-      g.action();
-      await step();
-      check(!g.count && !f.anchors.size, 'invisible placement');
-    }
+    check(g.ready && !g.target, 'foreground blocker');
     f.blocked = false;
-    f.elevation = f.distance = undefined;
-    await step(9);
+    await step(3);
     const reticle = await f.read();
     check(g.target && reticle.left > 0 && reticle.right > 0, 'visible placement reticle');
-    await confirm(points[0], true);
+    await delayedCenterVeto();
+    await revisitBlockedFloor();
+    f.blocked = true;
+    await step(2);
+    f.blocked = false;
+    f.zeroDepth = true;
+    await step(2);
+    await expectBlocked('zero depth cleared foreground blocker');
+    await dark();
+    f.zeroDepth = false;
+    f.patch = 60;
+    await step();
+    check(!g.target, 'center hole cleared foreground blocker');
+    f.patch = undefined;
+    await step();
+    check(g.target && !g.count, 'valid clearance after invalid depth');
+    // An empty sensor buffer can arrive before a measured blocker too.
+    f.blocked = true;
+    const veto = holdReads();
+    const blockedFrame = step();
+    veto.restore();
+    f.blocked = false;
+    f.zeroDepth = true;
+    await click();
+    await step();
+    check(!g.count && g.pending, 'invalid depth overtook pending blocker');
+    veto.reads[0]();
+    await blockedFrame;
+    await expectBlocked('delayed blocker lost after invalid depth');
+    f.zeroDepth = false;
+    await step();
+    for (const gapFirst of [false, true]) {
+      f.blocked = true;
+      const delayed = holdReads();
+      const blocker = step();
+      delayed.restore();
+      await dark();
+      await click();
+      f.session.depthActive = false;
+      if (gapFirst) await step();
+      delayed.reads[0]();
+      await blocker;
+      await step(2);
+      check(!g.count && !g.target && !g.pending && !f.anchors.size, 'delayed blocker during gap');
+      f.session.depthActive = true;
+      f.blocked = false;
+      await step(3);
+      check(g.target && !g.count, 'fresh support after blocker');
+    }
+    for (const failure of ['blocked', 'nullPose', 'reset', 'different']) {
+      await click();
+      if (failure === 'different') f.focus = [0, 0.13, 0];
+      else if (failure === 'reset') f.reset(f.origin, true);
+      else f[failure] = true;
+      await step();
+      check(!g.count && !g.pending, 'stale tap ' + failure);
+      f.focus = floor;
+      f.blocked = f.nullPose = false;
+      await step(9);
+    }
+    f.depth = 'far';
+    await step(9);
+    check(!g.target, 'floating hit over distant depth');
+    f.depth = 'floor';
+    await step(9);
+    for (const event of ['reset', 'nullPose', 'blocked']) {
+      await click();
+      const delayed = holdReads();
+      const inFlight = step();
+      delayed.restore();
+      if (event === 'reset') f.reset(f.origin, true);
+      else f[event] = true;
+      await step();
+      delayed.reads[0]();
+      await inFlight;
+      f.blocked = f.nullPose = false;
+      await step(9);
+      check(!g.pending && !g.count && !f.anchors.size, 'retired placement ' + event);
+    }
+    f.noise = true;
+    f.patch = 60;
+    await step(3);
+    check(g.ready && g.target && (await f.read()).sum > 0, 'sparse noisy support');
+    const held = holdReads();
+    const older = step();
+    const intended = g.target.p.slice();
+    const start = performance.now();
+    await click();
+    check(document.querySelector('#action').textContent.includes('Placing'), 'tap feedback');
+    f.noHit = true;
+    const tap = step();
+    f.noHit = false;
+    f.focus = [0.06, 0, 0];
+    const newer = step();
+    held.restore();
+    held.reads[2]();
+    await newer;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    held.reads[1]();
+    await tap;
+    held.reads[0]();
+    await older;
+    const latencyMs = performance.now() - start;
+    check(
+      g.count === 1 && intended.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
+      'frozen placement under reverse delivery',
+    );
+    f.noise = false;
+    f.patch = undefined;
+    await editAtBlocker();
     await confirm([0.8, 0, 0]);
     check(g.count === 2 && f.anchors.size === 2, 'two anchors');
     await step(8);
@@ -527,17 +834,13 @@ export async function exerciseXR(page) {
         rect.bottom >= innerHeight
       );
     }
-    async function retainedLoss(reset) {
+    async function retainedLoss() {
       const time = w.status(6);
       const found = w.status(5);
       const id = g.id;
       const chest = await f.read();
       check(id && chest.sum > 0 && !covered(), 'visible chest before tracking loss');
       f.retainProjection = true;
-      if (reset) {
-        f.reset(reset, false);
-        check(g.manual && covered(), 'unknown reset exposed the previous projection');
-      }
       f.nullPose = true;
       for (let i = 0; i < 3; i++) {
         await step();
@@ -561,12 +864,10 @@ export async function exerciseXR(page) {
       }
       for (let i = 0; i < 4; i++) {
         await step();
-        if (reset) await dark();
       }
       f.retainProjection = false;
       check(g.ready && !covered(), 'safe view still covered');
-      if (reset) check(g.manual && !g.id && w.status(6) === time, 'play during alignment');
-      else check(g.id === id && w.status(6) > time, 'resume after pose loss');
+      check(g.id === id && w.status(6) > time, 'resume after pose loss');
     }
     f.retainProjection = true;
     const hideReads = holdReads();
@@ -593,14 +894,14 @@ export async function exerciseXR(page) {
     await dark();
     f.retainProjection = false;
     check(!g.objects().length && document.getElementById('edits').hidden, 'handoff');
-    f.focus = points[2];
+    f.focus = exchange;
     await step(8);
     await click();
     check(
       session === g.xr.session && space === g.xr.space && g.phase === 'seek',
       'session continuity',
     );
-    f.focus = points[0];
+    f.focus = floor;
     f.depth = 'far';
     await step(9);
     const full = await f.read();
@@ -966,6 +1267,16 @@ export async function exerciseXR(page) {
     check(!g.ready && w.status(6) === beforeJitter, 'premature anchor recovery');
     await step(4);
     check(g.ready && g.id === 2 && w.status(6) > beforeJitter, 'settled anchor');
+    await click('repair');
+    for (let i = 0; i < 12; i++) {
+      f.drift = i % 2 ? -0.014 : 0.014;
+      f.distance = i % 2 ? 0.83 : 0.87;
+      await step();
+      if (i >= 4) check(g.ready && w.status(5) === 1, 'ordinary handheld recovery');
+    }
+    f.drift = 0;
+    f.distance = 0.85;
+    await step(3);
     // An outstanding GPU pick cannot survive even a very short visibility loss.
     await click();
     const pending = step();
@@ -992,93 +1303,56 @@ export async function exerciseXR(page) {
       'inverse reset without double applying anchors',
     );
     const next = [-1, 0.3, 0.7, -1.2];
-    await retainedLoss(next);
-    check(g.manual && !g.objects().length && f.anchors.size === 0, 'unknown reset');
-    f.depth = 'floor';
-    f.focus = points[0];
-    await step(9);
-    await rejectStaleHit();
-    await survey([points[1], points[0], points[2]]);
-    check(g.manual && g.notice.includes('fit'), 'wrong order');
-    await confirm(points[0]);
-    await click('retry');
-    check(!w.status(3), 'retry');
-    await survey([points[0], points[0], points[0]]);
-    check(g.manual, 'degenerate marks');
-    await confirm([0.005, 0, 0]);
-    await confirm(points[1]);
-    f.focus = points[2];
-    await step(9);
-    const fitTime = w.status(6);
-    await click();
-    // Freeze the tap batch at two reads, then queue more pre-fit observations
-    // as the viewer leaves C. None can contribute to post-fit stability.
-    const held = holdReads();
-    const firstC = step();
-    const secondC = step();
-    held.reads[0]();
-    await firstC;
-    const outstanding = [secondC];
-    for (let i = 1; i <= 5; i++) {
-      f.focus = [0.65 + 0.03 * i, 0, 1 - 0.2 * i];
-      outstanding.push(step());
-    }
-    held.restore();
-    for (const [i, submitted] of outstanding.entries()) {
-      held.reads[i + 1]();
-      await submitted;
-    }
-    check(!g.ready && !g.manual && !g.objects().length, 'post-fit stability');
-    let resolveAnchor;
-    async function concealed(n, reason) {
-      for (let i = 0; i < n; i++) {
-        await step();
-        await dark();
-        check(!g.ready && !g.id && w.status(6) === fitTime && w.status(5) === 1, reason);
-      }
-    }
-    f.rejectAnchors = true;
-    const attempts = f.rebuilds;
-    await concealed(9, 'rejected repair');
-    const failed = f.rebuilds;
-    check(failed > attempts && failed < attempts + 9, 'bounded repair requests');
-    f.rejectAnchors = false;
-    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
-    await concealed(20, 'waiting for anchor creation');
-    await concealed(7, 'pending repair');
-    check(f.rebuilds === failed + 1, 'one outstanding repair');
     f.lostAnchor = true;
-    resolveAnchor();
-    f.anchorDelay = null;
-    await concealed(7, 'waiting for repaired pose');
-    check(f.anchors.size === 1, 'repaired remaining anchor');
+    const elapsed = w.status(6);
+    f.reset(next, false);
+    check(g.unmapped && covered(), 'unknown reset concealed');
+    await step(8);
+    await dark();
+    await click('retry');
+    check(g.unmapped && !g.ready && w.status(6) === elapsed, 'unknown without poses');
     f.lostAnchor = false;
-    f.depth = 'far';
-    await concealed(4, 'repaired pose settling');
-    f.depth = 'missing';
-    await concealed(1, 'missing depth after repair');
-    f.depth = 'far';
-    await concealed(4, 'fresh depth settling');
-    await step(3);
+    await step(4);
+    await dark();
+    await step(5);
     const error = Math.hypot(
       w.item(1, 0) - next[0] - 0.8 * Math.cos(next[3]),
       w.item(1, 2) - next[2] + 0.8 * Math.sin(next[3]),
     );
     check(
-      error < 0.01 && g.id === 2 && w.status(5) === 1 && f.session === session,
-      'manual repair ' + error,
+      error < 0.001 && g.id === 2 && w.status(5) === 1 && session === g.xr.session,
+      'surviving anchor recovery',
     );
+    await click('repair');
+    check(!g.ready && covered(), 'manual recovery cover');
+    await step(9);
+    check(g.id === 2 && w.status(5) === 1, 'manual recovery');
+    await click();
+    await step(67);
+    check(g.phase === 'done', 'anchored completion');
+    await click();
+    check(!g.count && g.phase === 'hide', 'immediate replay');
     await session.end();
-    check(g.mode === 'home' && g.saved && f.cancels === 1, 'session cleanup');
+    check(g.mode === 'home' && f.cancels === 1 && !f.anchors.size, 'session cleanup');
+
     f.noAnchors = true;
     f.gpu = true;
     f.format = 'unsigned-short';
+    f.depth = 'floor';
     await begin();
-    await step(9);
-    await dark();
-    check(g.manual, 're-entry requires alignment');
-    await survey();
+    await delayedCenterVeto();
+    await revisitBlockedFloor();
+    await confirm(floor);
+    await editAtBlocker();
+    await confirm([0.8, 0, 0]);
+    await click();
+    await step();
+    await click();
     f.depth = 'far';
+    f.focus = floor;
+    await step(9);
+    await click();
+    await step(67);
     f.focus = [0.8, 0, 0];
     await step(9);
     check(g.id === 2 && w.status(5) === 1, 'GPU depth');
@@ -1114,327 +1388,645 @@ export async function exerciseXR(page) {
     await step(67);
     check(g.phase === 'done', 'round over');
     await click();
-    check(!g.count && g.phase === 'survey', 'replay');
-    await survey();
-    await confirm(points[0]);
+    check(!g.count && g.phase === 'hide', 'replay');
+    f.depth = 'floor';
+    await confirm(floor);
     check(g.count === 1 && !f.anchors.size, 'reference-only play');
-    f.reset(next, false);
-    await click('restart');
-    check(!g.count && !g.manual, 'cancel recovery');
+    async function unknown() {
+      const found = w.status(5),
+        elapsed = w.status(6);
+      f.reset(next, false);
+      await step(9);
+      await click('retry');
+      await step(9);
+      await dark();
+      check(
+        g.unmapped &&
+          !g.ready &&
+          !g.id &&
+          covered() &&
+          !g.objects().length &&
+          w.status(5) === found &&
+          w.status(6) === elapsed,
+        'unrecoverable origin',
+      );
+      await click('restart');
+      f.depth = 'floor';
+      await step(9);
+      check(!g.count && !g.unmapped && g.target, 'direct restart');
+    }
+    await unknown();
     await f.session.end();
-    const withoutDepth = [];
     document.querySelector('#count').value = '1';
     f.origin = [0, 0, 0, 0];
+    for (const gpu of [false, true]) {
+      f.gpu = gpu;
+      f.format = gpu ? 'unsigned-short' : 'float32';
+      f.focus = floor;
+      f.depth = 'floor';
+      f.noAnchors = false;
+      f.patch = undefined;
+      await depthAcrossViewsAndReset();
+      // With no samples, a sensor behind the viewer can project across
+      // the eye plane. Neither that nor aligned zero depth measures a wall.
+      f.elevation = 0.09;
+      f.zeroDepth = true;
+      for (const behind of [0, 0.1]) {
+        f.behind = behind;
+        const label = f.format + ' behind ' + behind;
+        await begin();
+        await step(3);
+        check(g.xr.depthMode === 'probing' && !g.obstructions.length, 'false veto ' + label);
+        f.session.depthActive = false;
+        await step(31, 100);
+        check(g.xr.depthMode === 'off' && g.target, 'floor lost after fallback ' + label);
+        await f.device.queue.onSubmittedWorkDone();
+        await step();
+        await click();
+        await step();
+        check(
+          g.count === 1 && floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
+          'missed original floor hit ' + label,
+        );
+        await f.session.end();
+      }
+      f.behind = 0;
+      f.elevation = undefined;
+      f.zeroDepth = false;
+
+      // A hole beside the center leaves the hit usable but prevents all
+      // 25 picking pixels from agreeing, even with a visible chest.
+      f.patch = 55;
+      f.blocked = true;
+      const attempts = f.rebuilds;
+      await begin();
+      await step(99);
+      check(
+        g.xr.depthMode === 'probing' && g.obstructions.length === 1 && !g.target,
+        'missing foreground veto before fallback ' + f.format,
+      );
+      await step(3);
+      check(g.xr.depthMode === 'off', 'blocked probe did not expire');
+      await expectBlocked('fallback ignored foreground ' + f.format);
+      check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind foreground ' + f.format);
+      f.blocked = false;
+      await recoverAtBlocker();
+      f.focus = [0.24, 0, 0];
+      await f.device.queue.onSubmittedWorkDone();
+      await step();
+      await click();
+      await step();
+      check(g.count === 1 && f.anchors.size === 1, 'clear spot after fallback ' + f.format);
+      await f.session.end();
+
+      f.noAnchors = true;
+      f.focus = floor;
+      await begin();
+      await step(3);
+      check(
+        g.target && g.xr.depthMode === 'probing',
+        'aperture hole blocked hiding or enabled depth',
+      );
+      await step(106);
+      check(g.target && g.xr.depthMode === 'off', 'aperture hole did not negotiate fallback');
+      await click();
+      await step();
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      await step(9);
+      check(g.id === 1 && (await f.read()).sum > 0, 'aperture fallback pick');
+      await click();
+      await step(67);
+      check(g.phase === 'done', 'aperture fallback completion');
+      await f.session.end();
+    }
+    f.patch = undefined;
+    f.depth = 'floor';
     f.gpu = false;
     f.noAnchors = false;
-    await begin();
-    await survey();
-    async function waitForPose(label, frames) {
-      await step(frames);
-      await dark();
-      g.action();
+    async function tiltTap(depth, extra, offset = 0.005, slope = 0.16) {
+      f.ungranted = !depth;
+      f.focus = floor;
+      f.distance = 3.1;
+      f.elevation = 0.45;
+      await begin();
+      await step(8);
+      await f.device.queue.onSubmittedWorkDone();
+      await step();
+      check(g.xr.depthMode === (depth ? 'enabled' : 'off'), 'depth mode before tilt');
+      const eye = g.eye;
+      const attempts = f.rebuilds;
+      await click();
+      // Pitch down around the same eye. The new ray hits the floor 15 cm closer.
+      f.elevation += 0.022;
+      f.distance = eye[1] / Math.sin(f.elevation);
+      f.focus = [0, 0, eye[2] - f.distance * Math.cos(f.elevation)];
+      if (extra) {
+        f.extra = [0, offset * Math.sin(f.elevation), f.focus[2] + offset * Math.cos(f.elevation)];
+        if (extra === 'floor') f.extraSlope = slope;
+      }
+      await step();
+      f.extra = f.extraSlope = undefined;
+      if (extra === 'wall') {
+        check(
+          !g.pending && !g.count && !f.anchors.size && f.rebuilds === attempts,
+          'tilt ignored nearer wall with depth ' + depth + ' / offset ' + offset,
+        );
+        await f.session.end();
+        return;
+      }
+      const [anchor] = f.anchors;
       check(
-        !g.ready &&
-          !g.objects().length &&
-          !g.pending &&
-          !g.id &&
-          g.phase === 'hide' &&
-          !w.status(5) &&
-          !w.status(6),
-        label,
+        g.count === 1 &&
+          anchor &&
+          floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
+          floor.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
+        `tilt lost frozen floor pose with depth ${depth} / extra ${extra} / offset ${offset}`,
       );
+      await f.session.end();
     }
+    async function tabletopDropouts(depth) {
+      f.ungranted = !depth;
+      f.focus = [0, 0.74, 0];
+      f.distance = 1.1;
+      f.elevation = 0.45;
+      const wall = (offset) => [
+        0,
+        f.focus[1] - offset * Math.sin(f.elevation),
+        -offset * Math.cos(f.elevation),
+      ];
+      f.extra = wall(0.45);
+      const dt = 1000 / 30;
+      await begin();
+      await step(8, dt);
+      check(g.xr.depthMode === (depth ? 'enabled' : 'off'), 'depth mode before dropouts');
+      const action = document.querySelector('#action');
+      let availability = '',
+        ring = '';
+      for (let i = 1; i <= 20; i++) {
+        f.dropPrimary = i % 5 === 0;
+        await step(1, dt);
+        availability += g.target && !action.disabled ? '1' : '0';
+        ring += (await f.read()).sum > 0 ? '1' : '0';
+      }
+      check(
+        availability === '1'.repeat(20) && ring === availability,
+        `tabletop with depth ${depth}, Place ${availability}, ring ${ring}`,
+      );
+      // A wall in front of the same retained pose still vetoes the tap.
+      await click();
+      f.extra = wall(-0.45);
+      await step(1, dt);
+      check(!g.target && action.disabled && !g.pending && !g.count && !f.anchors.size, 'near wall');
+      await dark();
+      f.extra = wall(0.45);
+      f.dropPrimary = false;
+      await step(2, dt);
+      const pose = g.aim.p.slice();
+      await click();
+      f.dropPrimary = true;
+      await step(1, dt);
+      const [anchor] = f.anchors;
+      check(
+        g.count === 1 &&
+          anchor &&
+          pose.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
+          pose.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
+        'lost frozen tabletop tap with depth ' + depth,
+      );
+      f.extra = undefined;
+      f.dropPrimary = false;
+      await f.session.end();
+    }
+    for (const depth of [true, false]) {
+      await tabletopDropouts(depth);
+      await tiltTap(depth);
+      await tiltTap(depth, 'wall');
+      await tiltTap(depth, 'floor');
+      // The flatter hit wins below ~29 mm. Both estimates support the same floor.
+      for (const offset of [0.019, 0.021, 0.025, 0.03]) {
+        await tiltTap(depth, 'floor', offset, 0.24);
+        await tiltTap(depth, 'wall', offset);
+      }
+    }
+    f.ungranted = false;
+    f.focus = floor;
+    f.distance = f.elevation = undefined;
+    await begin();
+    let resolveAnchor;
     f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
-    await confirm(points[0]);
-    check(g.count === 1 && !f.anchors.size, 'initial anchor pending');
-    await waitForPose('delayed hit anchor', 8);
-    f.lostAnchor = true;
+    await confirm(floor);
+    await step(8);
+    check(g.count === 1 && g.ready && !f.anchors.size, 'delayed optional anchor');
     resolveAnchor();
     f.anchorDelay = null;
-    await waitForPose('missing initial pose', 8);
-    f.lostAnchor = false;
-    await waitForPose('initial pose settling', 4);
-    await step(2);
-    check(g.ready && f.anchors.size === 1, 'initial pose ready');
-    await click('remove');
-    f.reset(next, false);
-    await survey();
-    await step(8);
-    check(g.ready && !g.count && !f.anchors.size && !g.manual, 'removed chest after fit');
-    f.lostAnchor = true;
-    await click('undo');
-    f.focus = points[0];
-    await waitForPose('undo requires repaired pose', 9);
-    check(g.count === 1 && f.anchors.size === 1, 'repaired undo anchor');
-    f.lostAnchor = false;
-    await waitForPose('undo pose settling', 4);
-    await step(2);
-    check(g.ready && Math.abs(w.item(0, 3) - next[3]) < 0.001, 'restored orientation');
-    await click();
-    f.focus = points[2];
-    await step(8);
-    await click();
-    f.depth = 'far';
-    f.focus = points[0];
-    await step(9);
-    check(g.id === 1 && (await f.read()).sum > 0, 'restored chest visible');
-    await click();
-    await step(67);
-    check(g.phase === 'done' && w.status(5) === 1, 'restored chest collected');
-    await click();
-    await survey();
-    f.rejectAnchors = true;
-    f.hitYaw = 0.6;
-    await confirm(points[0]);
-    await waitForPose('rejected hit anchor', 10);
-    f.rejectAnchors = false;
-    f.hitYaw = 0;
-    await step(25);
-    check(
-      g.ready && f.anchors.size === 1 && Math.abs(w.item(0, 3) - next[3]) < 0.001,
-      'retry hit anchor without rotating the chest',
-    );
-    f.rejectAnchors = true;
-    await click('repair');
-    check(g.manual && covered(), 'manual alignment exposed hiding frame');
-    await survey();
-    await waitForPose('rejected reconstruction after alignment', 10);
-    f.rejectAnchors = false;
-    await step(25);
-    check(g.ready && !g.manual && f.anchors.size === 1 && g.count === 1, 'retry reconstruction');
-    await click('repair');
-    await click('restart');
-    await survey();
-    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
-    await confirm(points[0]);
-    await waitForPose('unsettled creation', 99);
-    await waitForPose('reference pose settling', 4);
     await step(3);
-    check(g.ready && !f.anchors.size && g.objects().length === 1, 'creation timeout');
+    check(g.ready && f.anchors.size === 1, 'anchor arrives');
+    await click('remove');
+    f.reset(next, true);
+    await step(9);
+    await click('undo');
+    await step(9);
+    check(g.ready && Math.abs(w.item(0, 3) - next[3]) < 0.001, 'undo after reset');
+    await click('remove');
+    f.anchorDelay = new Promise((resolve) => (resolveAnchor = resolve));
+    await confirm(floor);
+    await step(105);
     const deleted = f.deletes;
     resolveAnchor();
     f.anchorDelay = null;
-    await step(2);
-    check(g.ready && !f.anchors.size && f.deletes === deleted + 1, 'discard late anchor');
+    await step(3);
+    check(g.ready && f.deletes === deleted + 1, 'late anchor discarded');
     await f.session.end();
+
     f.origin = [0, 0, 0, 0];
-    // The viewer's forward ray lands at column 56. With the opposite sensor
-    // shift, placement and center picking land at sensor columns 72 and 80.
-    const holes = { asymmetric: 52, sensorAim: 68, sensorPick: 76 };
-    async function referenceFallback(attempts) {
-      await step(10);
-      await dark();
-      check(!g.ready && !g.id && !g.objects().length, 'conceal during anchor retries');
-      await step(35);
-      const retries = f.rebuilds - attempts;
-      check(g.ready && !f.anchors.size && retries > 0 && retries <= 4, 'bounded anchor fallback');
-      await step(135);
-      check(g.ready && f.rebuilds === attempts + retries, 'stopped retrying rejected anchors');
+    f.focus = floor;
+    await begin();
+    await step(3);
+    const motion = holdReads();
+    const moving = [0.04, 0.08, 0.12].map((x) => {
+      f.focus = [x, 0, 0];
+      return step(1, 1000 / 30);
+    });
+    motion.restore();
+    const ring = motion.hits.at(-1).slice(0, 3);
+    check(ring[0] > 0.1 && (await f.read()).sum > 0, 'moving ring visible before readback');
+    await click();
+    for (const release of motion.reads.reverse()) release();
+    await Promise.all(moving);
+    await step();
+    check(
+      g.count === 1 && ring.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
+      'placement missed moving ring ' + ring[0] + ' at ' + w.item(0, 0),
+    );
+    const movingTap = { ringX: ring[0], chestX: w.item(0, 0) };
+    await click('undo');
+    await step(3);
+    const clear = holdReads();
+    const support = step();
+    clear.restore();
+    await click();
+    f.session.depthActive = false;
+    await step();
+    check(!g.count && g.pending, 'gap overtook pending depth');
+    clear.reads[0]();
+    await support;
+    await step();
+    check(g.count === 1, 'clear tap lost during short depth gap');
+    await f.session.end();
+
+    document.querySelector('#count').value = '2';
+    // A collected chest still provides evidence against a displaced active anchor.
+    async function conflictingAnchors(depth, initialFrames) {
+      f.origin = [0, 0, 0, 0];
+      f.ungranted = !depth;
+      f.depth = 'floor';
+      await begin();
+      const original = f.session;
+      await confirm(floor);
+      await confirm([0.8, 0, 0]);
+      await step(9);
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      await step(9);
+      check(g.id === 2 && (g.xr.depthMode === 'enabled') === depth, 'second chest visible');
+      await click();
+      await step(67);
+      f.focus = floor;
+      await step(9);
+      check(g.id === 1 && w.status(5) === 1 && f.anchors.size === 2, 'first chest remaining');
+      const time = w.status(6);
+      const [firstAnchor, collectedAnchor] = f.anchors;
+      const x = firstAnchor.anchorSpace[0];
+      f.reset([1, 0, 0, 0], false);
+      firstAnchor.anchorSpace[0] = x + 0.15;
+      for (const [tracked, frames] of [
+        [true, initialFrames],
+        [false, 9],
+        [true, 9],
+      ]) {
+        if (tracked) f.anchors.add(collectedAnchor);
+        else f.anchors.delete(collectedAnchor);
+        for (let i = 0; i < frames; i++) {
+          await step();
+          check(
+            !g.ready && !g.id && !g.objects().length && w.status(5) === 1 && w.status(6) === time,
+            `anchor conflict, initialFrames=${initialFrames}, X=${w.item(0, 0)}, depth=${depth}`,
+          );
+          await dark();
+        }
+      }
+      firstAnchor.anchorSpace[0] = x;
+      await step(9);
+      check(
+        g.ready &&
+          g.id === 1 &&
+          Math.abs(w.item(0, 0) - 1) < 0.001 &&
+          Math.abs(w.item(1, 0) - 1.8) < 0.001 &&
+          w.status(5) === 1 &&
+          w.status(6) > time &&
+          g.xr.session === original &&
+          (await f.read()).sum > 0,
+        'failed to reacquire corrected anchors with depth ' + depth,
+      );
+      await original.end();
     }
+    for (const depth of [true, false]) {
+      // The witness disappears either before or after source selection.
+      await conflictingAnchors(depth, 1);
+      await conflictingAnchors(depth, 9);
+    }
+
+    // One verified anchor must keep the reference-only chest aligned even
+    // after the anchor's own chest has been collected.
+    const recovery = [];
+    for (const depth of [true, false]) {
+      f.origin = [0, 0, 0, 0];
+      f.ungranted = !depth;
+      f.depth = 'floor';
+      await begin();
+      const original = f.session;
+      await confirm(floor);
+      f.rejectAnchors = true;
+      await confirm([0.8, 0, 0]);
+      await step(30);
+      f.rejectAnchors = false;
+      check(f.anchors.size === 1 && g.xr.anchors.get(2)?.referenceOnly, 'mixed anchors');
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      for (const [found, drift, origin] of [
+        [0, 0.12, first],
+        [1, 0.24, next],
+      ]) {
+        const x = found * 0.8;
+        f.focus = [x, 0, 0];
+        await step(9);
+        check(g.id === found + 1 && (g.xr.depthMode === 'enabled') === depth, 'before drift');
+        const time = w.status(6);
+        f.reset(origin, false);
+        f.drift = drift;
+        await step(2);
+        await dark();
+        f.drift = 0;
+        for (let i = 0; i < 4; i++) {
+          await step();
+          await dark();
+          check(!g.ready && !g.id && w.status(6) === time, 'unstable map revealed');
+        }
+        await step(26);
+        const [tx, ty, tz, a] = origin;
+        const offset = Math.hypot(
+          w.item(found, 0) - tx - x * Math.cos(a),
+          w.item(found, 1) - ty,
+          w.item(found, 2) - tz + x * Math.sin(a),
+        );
+        check(
+          g.ready &&
+            g.id === found + 1 &&
+            offset < 0.001 &&
+            Math.abs(w.item(found, 3) - a) < 0.001 &&
+            (await f.read()).sum > 0 &&
+            g.xr.session === original &&
+            f.anchors.size === 1 &&
+            w.status(5) === found &&
+            w.status(6) > time,
+          'failed to reacquire after drift ' + drift + ' with depth ' + depth,
+        );
+        recovery.push({ depth, found, drift, offset });
+        await click();
+        await step(67);
+      }
+      check(g.phase === 'done', 'mixed anchor completion');
+      await original.end();
+    }
+    document.querySelector('#count').value = '1';
+    const withoutDepth = [];
     for (const reason of [
       'unsupported',
       'ungranted',
-      'rejectedAnchors',
       'missing',
       'invalid',
-      'stalledInvalid',
-      'stalledHealthy',
-      'veto',
-      'stripes',
-      'patch',
-      'shift',
-      'footprint',
-      ...Object.keys(holes),
+      'rejectedAnchors',
+      'early',
     ]) {
+      f.origin = [0, 0, 0, 0];
       f.unsupported = reason === 'unsupported';
       f.rejectAnchors = reason === 'rejectedAnchors';
-      f.noAnchors = !f.rejectAnchors;
+      f.noAnchors = !f.rejectAnchors && reason !== 'ungranted';
       f.ungranted = reason === 'ungranted' || f.rejectAnchors;
-      f.behind = reason === 'veto' ? 0.1 : 0;
-      f.offset = reason === 'stripes' ? 0.05 : 0;
-      f.viewShift = holes[reason] ? 0.125 : 0;
-      f.sensorShift = reason.startsWith('sensor') ? -0.125 : undefined;
-      f.patch = reason === 'veto' ? 5 : reason === 'patch' ? 60 : holes[reason];
-      f.shift = reason === 'shift' ? 0.52 : 0;
-      f.depth = holes[reason] || ['patch', 'shift'].includes(reason) ? 'floor' : reason;
-      if (reason === 'footprint') Object.assign(f, croppedPlacement);
-      f.focus = points[0];
+      f.planeOnly = reason === 'unsupported';
+      f.focus = floor;
+      f.depth = reason === 'invalid' ? 'invalid' : 'missing';
       const before = f.depthReads;
-      f.noHit = reason === 'sensorAim';
+      const attempts = f.rebuilds;
       await begin();
-      const original = f.session;
-      if (f.unsupported || f.ungranted) {
+      const original = f.session,
+        reference = f.space;
+      await step(2);
+      check(g.target && g.ready && g.phase === 'hide', 'immediate ' + reason);
+      check(f.planeOnly ? !f.types : f.types.join() === 'plane,point', 'source types');
+      if (reason === 'ungranted') {
+        // The new floor passes the wall cutoff, but the frozen tap is behind both.
+        f.depth = 'floor';
+        f.distance = 2.5;
+        f.elevation = 0.35;
         await step(9);
-        check(f.depthReads === before, 'queried unavailable sensor');
-      } else if (reason === 'stalledInvalid' || reason === 'stalledHealthy') {
-        f.depth = reason === 'stalledInvalid' ? 'invalid' : 'far';
-        const delayed = holdReads();
-        const first = step();
-        delayed.restore();
-        f.depth = 'missing';
-        await step(100);
-        const atDeadline = f.depthReads;
-        await step(7);
-        check(g.xr.depthMode === 'probing' && !g.ready, 'short probe grace ' + reason);
+        const nearer = (d) => [0, d * Math.sin(f.elevation), d * Math.cos(f.elevation)];
+        await click();
+        f.hitPoint = nearer(0.2);
+        f.extra = nearer(0.29);
         await step();
         check(
-          g.xr.depthMode === 'off' && g.xr.pendingProbes === 0 && f.depthReads === atDeadline,
-          'probe drain exceeded 3250 ms of tracked time ' + reason,
+          !g.pending && !g.count && !f.anchors.size && f.rebuilds === attempts,
+          'frozen tap behind nearer intersections',
         );
+        f.hitPoint = f.extra = f.distance = f.elevation = undefined;
         await step(9);
-        check(g.ready && g.target, 'unresolved probe blocked survey ' + reason);
-        delayed.reads[0]();
-        await first;
-        check(g.xr.depthMode === 'off' && g.xr.pendingProbes === 0, 'expired probe ' + reason);
-      } else {
-        await step(20);
-        check(g.xr.depthMode === 'probing' && !g.ready, 'startup gate ' + reason);
-        await step(95);
       }
-      check(
-        g.xr.depthMode === 'off' &&
-          g.ready &&
-          document.body.innerText.includes('Furniture cannot hide'),
-        'no-depth explanation ' + reason,
-      );
-      const reads = f.depthReads;
-      f.noHit = false;
-      f.offset = 0;
-      f.behind = 0;
-      await survey(points, f.unsupported);
-      const beforePlacement = f.rebuilds;
-      await confirm(points[0], f.unsupported);
-      check(g.count === 1, 'no-depth placement ' + reason);
-      f.elevation = f.distance = undefined;
-      if (f.rejectAnchors) await referenceFallback(beforePlacement);
+      if (f.unsupported) {
+        // Keep the camera fixed. Only the intersection along its ray changes.
+        f.depth = 'floor';
+        await step(9);
+        check(g.target, 'no-depth floor before nearer hit');
+        f.hitPoint = [0, 0.42 * Math.sin(0.83), 0.42 * Math.cos(0.83)];
+        f.slope = 0.55;
+        await step();
+        await expectBlocked('placed behind nearer sloped surface');
+        f.hitPoint = f.slope = undefined;
+        await step();
+        f.noHit = true;
+        await step(3);
+        check(g.target, 'brief no-depth dropout');
+        f.noHit = false;
+      }
+      await click();
+      await step();
+      check(g.count === 1, 'first placement ' + reason);
+      if (f.unsupported || f.ungranted)
+        check(f.depthReads === before, 'queried unavailable sensor');
+      else check(g.xr.depthMode === 'probing', 'background probe');
+      if (reason !== 'early') await step(105);
+      if (f.rejectAnchors) check(f.rebuilds - attempts === 4 && g.ready, 'bounded retries');
       await click();
       await step(2);
       await dark();
       check(
-        g.phase === 'pass' && !document.body.innerText.includes('Furniture cannot hide'),
-        'private handoff',
+        g.phase === 'pass' &&
+          g.xr.depthMode === 'off' &&
+          document.body.innerText.includes('Furniture'),
+        'no-depth handoff',
       );
-      f.focus = points[2];
-      await step(8);
+      const reads = f.depthReads;
+      f.focus = exchange;
+      await step(9);
       await click();
       f.depth = 'near';
-      f.focus = points[0];
+      f.focus = floor;
       await step(9);
-      check(g.id === 1 && (await f.read()).sum > 0, 'virtual visibility without depth');
+      check(
+        g.id === 1 &&
+          (await f.read()).sum > 0 &&
+          original === g.xr.session &&
+          reference === g.xr.space,
+        'no-depth seek',
+      );
       if (f.unsupported) {
         await rollAndCadence();
         await viewerJitter();
       }
       await retainedLoss();
-      // With no public hit there should be no landmark reticle either.
-      f.noHit = true;
-      await retainedLoss(next);
-      check(g.manual && !g.objects().length, 'manual recovery without depth');
-      f.noHit = false;
-      const beforeRepair = f.rebuilds;
-      await survey();
-      f.depth = 'near';
-      f.focus = points[0];
-      if (f.rejectAnchors) {
-        await referenceFallback(beforeRepair);
-        check(
-          !g.manual && [0, 1, 2, 3].every((j) => Math.abs(w.item(0, j) - next[j]) < 0.001),
-          'preserve registered pose without anchors',
-        );
-      }
+      f.reset(first, true);
       await step(9);
-      check(g.id === 1 && original === g.xr.session, 'relocalized no-depth session');
-      if (f.unsupported)
-        await delayedTap('collect without depth', () => g.phase === 'open' && w.status(5) === 1);
-      else await click();
+      check(g.id === 1 && Math.abs(w.item(0, 0) - first[0]) < 0.001, 'known reset');
+      if (!f.noAnchors && !f.rejectAnchors) {
+        f.reset(next, false);
+        await step(9);
+        check(g.id === 1 && !g.unmapped, 'no-depth anchor recovery');
+      }
+      await delayedTap('collect without depth', () => g.phase === 'open' && w.status(5) === 1);
       await step(67);
       check(g.phase === 'done', 'no-depth completion');
       await click();
-      check(
-        g.phase === 'survey' && !g.count && f.depthReads === reads,
-        'no-depth replay and no sampling',
-      );
+      check(g.phase === 'hide' && !g.count && f.depthReads === reads, 'no-depth replay');
+      if (f.noAnchors) {
+        f.depth = 'floor';
+        await confirm(floor);
+        await unknown();
+      }
       withoutDepth.push(reason);
       await original.end();
-      f.patch = undefined;
-      f.shift = 0;
-      f.origin = [0, 0, 0, 0];
     }
-    f.ungranted = f.unsupported = false;
-    // Valid asymmetric coverage must still enable depth. A raw sensor hole
-    // at the viewer's aim UV is harmless when the projections differ.
-    for (const sensorShift of [0.125, -0.125]) {
-      f.viewShift = 0.125;
-      f.sensorShift = sensorShift;
-      f.patch = sensorShift < 0 ? 52 : undefined;
-      f.depth = 'floor';
-      f.noHit = true;
+    f.planeOnly = f.ungranted = f.unsupported = f.rejectAnchors = false;
+    f.origin = [0, 0, 0, 0];
+    f.focus = floor;
+    f.depth = 'floor';
+    for (const timing of ['no tap', 'during probe', 'after fallback']) {
+      const fallback = timing === 'after fallback';
+      f.noAnchors = !fallback;
+      const attempts = f.rebuilds;
       await begin();
-      await step(2);
-      check(g.xr.depthMode === 'enabled', 'asymmetric startup without a surface hit');
-      f.noHit = false;
-      await confirm(points[0]);
-      check(g.xr.depthMode === 'enabled' && w.status(3) === 1, 'asymmetric calibration');
+      f.session.depthActive = false;
+      // In the fallback case the last probe is still in flight at three seconds.
+      await step(fallback ? 99 : 3);
+      check(g.target && g.xr.depthMode === 'probing', 'hit before first sensor frame');
+      f.session.depthActive = f.blocked = true;
+      const firstDepth = holdReads();
+      const firstBlocker = step();
+      firstDepth.restore();
+      f.session.depthActive = false;
+      await step();
+      if (fallback) {
+        check(g.xr.depthMode === 'off', 'probe still active during tap');
+        // The timeout frame requested depth. Submit a hit-only frame before tapping.
+        await step();
+      }
+      if (timing !== 'no tap') {
+        await click();
+        await step();
+        check(!g.count && g.pending && f.rebuilds === attempts, 'tap overtook depth ' + timing);
+      }
+      firstDepth.reads[0]();
+      await firstBlocker;
+      await expectBlocked('startup gap superseded first blocker');
+      f.session.depthActive = true;
+      f.blocked = false;
+      await step();
+      if (fallback) await expectBlocked('unmeasured floor cleared delayed veto');
+      else check(g.target && !g.count, 'clear support after startup gap');
       await f.session.end();
     }
-    f.viewShift = f.sensorShift = 0;
-    f.patch = undefined;
-    f.depth = 'missing';
-    await begin();
-    await step(99);
-    check(g.xr.depthMode === 'probing', 'early probe timeout');
-    const delayed = holdReads();
-    f.depth = 'far';
-    const healthy = step();
-    delayed.restore();
-    f.depth = 'missing';
-    await step(3);
-    await dark();
-    check(g.xr.depthMode === 'probing' && !g.ready, 'deadline overtook a pending probe');
-    delayed.reads[0]();
-    await healthy;
-    await step(8);
-    await dark();
-    check(g.xr.depthMode === 'enabled' && !g.ready, 'loss after delayed success');
+    // A stale startup result cannot change the negotiated hunt mode.
+    f.noAnchors = true;
     f.depth = 'floor';
-    await step(9);
-    check(g.ready && g.target, 'survey after delayed success');
-    f.patch = 60;
-    await step(110);
-    await dark();
-    check(!g.target && g.xr.depthMode === 'enabled', 'local loss cannot downgrade depth');
-    f.patch = undefined;
-    await step(9);
-    check(g.target, 'fresh center coverage');
-    f.depth = 'missing';
-    await step();
-    check(!g.ready && !g.target && g.xr.depthMode === 'enabled', 'loss during survey');
+    await begin();
+    const pendingProbe = holdReads();
+    const probeFrame = step();
+    pendingProbe.restore();
+    f.session.depthActive = false;
+    await step(4);
+    check(g.target && g.xr.depthMode === 'probing', 'slow read must not block hiding');
+    await click();
+    await step(105);
+    check(g.count === 1 && g.xr.depthMode === 'off', 'probe deadline');
+    pendingProbe.reads[0]();
+    await probeFrame;
+    check(g.xr.depthMode === 'off', 'expired readback restored depth');
     await f.session.end();
     for (const format of ['unsigned-short', 'luminance-alpha', 'float32']) {
       f.format = format;
+      f.focus = [0, 0.74, 0];
       f.gpu = format === 'float32';
+      f.depth = 'missing';
       await begin();
-      await survey();
-      await confirm(points[0]);
-      check(g.count === 1, 'format ' + format);
+      await step(8);
+      check(g.target && g.xr.depthMode === 'probing', 'missing depth at startup');
+      f.depth = 'floor';
+      await step(9);
+      check(g.xr.depthMode === 'enabled', 'late depth');
+      f.session.depthActive = false;
+      await step(3);
+      check(g.ready && g.target, 'brief missing sensor');
+      await step(6);
+      check(g.ready && !g.target, 'bounded depth gap');
+      f.session.depthActive = true;
+      f.noise = true;
+      await step(4);
+      check(g.ready && g.target, 'noisy ' + format);
+      f.noise = false;
+      f.noHit = true;
+      await step(5);
+      check(g.target, '150 ms dropout');
+      await step(3);
+      check(!g.target, 'expired dropout');
+      f.noHit = false;
+      await step(2);
+      await click();
+      f.patch = 60;
+      await step();
+      f.patch = undefined;
+      check(g.count === 1 && Math.abs(w.item(0, 1) - 0.74) < 0.001, 'sparse tabletop ' + format);
       f.depth = 'far';
       await step(9);
       check((await f.read()).sum > 0, 'visible ' + format);
       f.depth = 'near';
       await step(2);
       await dark();
-      if (!f.gpu) {
-        // Reset so each format starts a clean round rather than recovery.
-        await click('repair');
-        await click('restart');
-        await f.session.end();
-      }
+      if (!f.gpu) await f.session.end();
     }
     g.device.destroy();
     await g.device.lost;
     await new Promise(requestAnimationFrame);
     check(g.lost && !g.xr.session && f.cancels === f.ends - 1, 'device loss');
     return {
+      latencyMs,
+      movingTap,
+      recovery,
       reticle,
       full,
       partial,

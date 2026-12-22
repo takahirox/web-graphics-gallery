@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { launchOptions } from './browser-config.js';
 import { preview } from '../scripts/preview.js';
 import { installXR, exerciseXR } from './treasure-xr.js';
+import { motion } from './treasure-motion.js';
 import { Budget } from '../experiments/hidden-treasure/site/gpu.js';
 const budget = new Budget();
 for (let i = 0; i < 15; i++) budget.sample(38);
@@ -76,8 +77,9 @@ async function checkLayout(p) {
   });
   assert.deepEqual(issues, [], 'layout at ' + width + ' × ' + height + ' ' + issues.join());
 }
-async function play() {
+async function play(landscape = false) {
   const p = await tab();
+  if (landscape) await p.setViewportSize({ width: 800, height: 390 });
   await p.addInitScript(() => Object.defineProperty(window, 'XRGPUBinding', { value: undefined }));
   await p.goto(url);
   const link = p.getByRole('link', { name: /Hidden Treasure/ });
@@ -88,7 +90,8 @@ async function play() {
   assert.ok(await p.isDisabled('#ar'));
   assert.match(await p.textContent('#error'), /unavailable/);
   await p.evaluate(async () => (window.g = (await import('./main.js')).app));
-  const shot = async (name) => p.screenshot({ path: out + name + '.jpg', quality: 95 });
+  const shot = async (name) =>
+    p.screenshot({ path: out + (landscape ? 'landscape-' : '') + name + '.jpg', quality: 95 });
   const tap = async (id = 'action') => {
     const el = p.locator('#' + id);
     await el.tap({ timeout: 6000 });
@@ -98,16 +101,38 @@ async function play() {
   const move = async (x) => {
     const cd = await p.context().newCDPSession(p);
     const touch = (type, pos) =>
-      cd.send('Input.dispatchTouchEvent', { type, touchPoints: pos ? [{ x: pos, y: 520 }] : [] });
+      cd.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: pos ? [{ x: pos, y: landscape ? 184 : 520 }] : [],
+      });
     await touch('touchStart', 345);
-    await touch('touchMove', 345 - x);
+    await touch('touchMove', 345 - x * (landscape ? 390 / 800 : 1));
     await touch('touchEnd');
     await cd.detach();
     await p.waitForTimeout(200);
   };
   await shot('portrait');
   await tap('preview');
+  await p.waitForFunction(() => !!g.target);
+  // Keep the validated ring on screen past the XR freshness window.
+  // The next draw validates the tap and can itself be slow on SwiftShader.
+  await p.evaluate(() => {
+    const draw = g.renderer.draw;
+    g.renderer.draw = async function (args) {
+      const result = await draw.call(this, args);
+      if (!window.resumePreview) {
+        await new Promise((resolve) => (window.resumePreview = resolve));
+      } else {
+        this.draw = draw;
+        await new Promise((resolve) => setTimeout(resolve, 270));
+      }
+      return result;
+    };
+  });
+  await p.waitForFunction(() => window.resumePreview && performance.now() - g.target.seen > 250);
   await tap();
+  assert.ok(await p.evaluate(() => !!g.pending), 'enabled preview tap was dropped');
+  await p.evaluate(() => window.resumePreview());
   await p.waitForFunction(() => g.count === 1);
   await shot('placing');
   await tap('move');
@@ -310,6 +335,22 @@ try {
   await unsupported.close();
   await measure();
   await play();
+  await play(true);
+  const aim = await tab();
+  await aim.addInitScript(installXR);
+  await aim.goto(route);
+  await aim.waitForSelector('#ar:enabled');
+  const report = await motion(aim);
+  results.motion = report.map(({ trace, ...summary }) => summary);
+  for (const sample of report) {
+    assert.equal(sample.transitions, 1);
+    assert.ok(sample.readyMs !== null && sample.readyMs < 70);
+    assert.ok(sample.rms < 15);
+    assert.equal(sample.taps, 4);
+    assert.ok(Math.abs(sample.trace.at(-1)[2] - 520) < 90);
+  }
+  await writeFile(out + 'motion.json', JSON.stringify(report));
+  await aim.close();
   const xr = await tab();
   await xr.addInitScript(installXR);
   await xr.goto(route);

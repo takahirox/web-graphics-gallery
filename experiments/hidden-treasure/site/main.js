@@ -20,15 +20,13 @@ let context,
   dirty = true;
 function update() {
   const g = app,
-    { mode, w, phase, manual, ready, count, goal } = g;
+    { mode, w, phase, unmapped, ready, count, goal } = g;
   const home = mode === 'home',
     ar = mode === 'ar';
-  const surveying = g.surveying;
-  const playing = ready && !surveying;
-  const hide = playing && phase === 'hide',
-    seek = playing && phase === 'seek',
-    pass = playing && phase === 'pass',
-    done = playing && phase === 'done';
+  const hide = ready && phase === 'hide',
+    seek = ready && phase === 'seek',
+    pass = ready && phase === 'pass',
+    done = ready && phase === 'done';
   show('home', home);
   show('play', !home);
   show('exit', !home);
@@ -37,11 +35,8 @@ function update() {
   canvas.hidden = ar;
   show('mode', !ar, 'Preview · simulated');
   if (home) {
-    show('ar', true, g.saved ? 'Recover AR' : 'Start AR');
     $('ar').disabled = !g.ar || g.lost;
     $('preview').disabled = !!g.lost;
-    show('preview', true, g.saved ? 'Discard & preview' : 'Play preview');
-    $('count').disabled = !!g.saved;
     show(
       'error',
       true,
@@ -55,14 +50,12 @@ function update() {
     !pass && !done,
     !ready
       ? 'Paused'
-      : surveying
-        ? 'Landmarks'
-        : hide
-          ? 'Hide · ' + count + ' / ' + goal
-          : 'Found · ' + w.status(5) + ' / ' + goal,
+      : hide
+        ? 'Hide · ' + count + ' / ' + goal
+        : 'Found · ' + w.status(5) + ' / ' + goal,
   );
   show('tools', !ar && (hide || seek));
-  show('aim', (hide && g.aiming) || seek || (ready && surveying));
+  show('aim', (hide && g.aiming) || seek);
   $('aim').classList.toggle('lit', !!(seek ? g.id : g.target));
 
   show('cycle', count > 1, '#' + (g.index + 1));
@@ -71,40 +64,34 @@ function update() {
   $('edits').hidden = !hide || g.moving || (!count && !w.status(7));
   for (const id of ['move', 'remove']) show(id, count > 0);
   show('cancel', g.moving && hide);
-  show('repair', ar && !manual && phase !== 'survey' && (!ready || hide || seek || pass));
-  show('retry', ar && surveying && !!w.status(3));
-  show('restart', ar && (manual || !ready));
-  const letter = 'ABC'[w.status(3)];
+  show('retry', ar && !ready);
+  show('restart', ar && !ready);
+  show('repair', ar && (seek || hide || pass));
   let label = '',
     tip = '',
     title = '',
     copy = '',
     enabled = true;
   if (!ready) {
-    tip =
-      g.xr.depthMode === 'probing'
-        ? 'Checking room depth…'
-        : 'Hold still. Face a familiar, well-lit textured area.';
-  } else if (surveying) {
-    label = (manual ? 'Match ' : 'Mark ') + letter;
-    enabled = !!g.target;
-    tip = manual
-      ? 'Aim at the same fixed points in order · ' + letter
-      : 'Both players remember A, B, C on a flat surface. Make a wide triangle with unequal sides, 0.6–4 m apart. Finish at your shared start.';
-    if (g.xr.depthMode === 'off' && !w.status(3))
-      tip = 'AR without depth. Furniture cannot hide chests or block collection. ' + tip;
+    tip = unmapped
+      ? 'Room position lost. Face a familiar area and retry, or start a new round.'
+      : 'Face a well-lit, textured area.';
   } else if (hide) {
     label = g.moving ? 'Place again' : g.aiming ? 'Place #' + (count + 1) : 'Finish hiding';
     enabled = !g.aiming || !!g.target;
-    tip = ar
-      ? g.aiming
-        ? 'Aim at a clear, level surface.'
-        : ''
-      : 'Drag or use arrows to move · ↶ ↷ to orbit';
+    if (g.pending) label = 'Placing…';
+    if (!ar) tip = 'Drag or use arrows to move · ↶ ↷ to orbit';
+    else if (g.aiming && !g.target) tip = 'Aim at a clear floor or tabletop.';
+    else if (!count && g.xr.depthMode === 'off') tip = 'No depth · Furniture won’t hide chests.';
+    if (g.aiming && enabled !== g.enabled) {
+      g.metric('Place enabled', enabled);
+      g.enabled = enabled;
+    }
   } else if (pass) {
     title = 'Pass the phone';
     copy = ar
-      ? 'Return to the shared start. Keep the camera uncovered. Seeker, tap when ready.'
+      ? 'Keep the camera uncovered. Seeker, tap when ready.' +
+        (g.xr.depthMode === 'off' ? ' No depth. Furniture won’t block collection.' : '')
       : 'Seeker, take the phone and start when ready.';
     label = 'Start hunt';
   } else if (seek) {
@@ -127,7 +114,7 @@ function update() {
     $('message').querySelector('p').textContent = copy;
   }
   show('action', !!label, label);
-  $('action').disabled = !enabled || !!g.pending;
+  $('action').disabled = !enabled || !!g.pending?.id;
 }
 function resetView() {
   view = { az: 0, el: 0.43, r: 0.88, target: [0.08, 0, 0] };
@@ -145,8 +132,8 @@ function controls() {
   root.addEventListener('beforexrselect', (e) => e.preventDefault());
   on('ar', () => {
     $('ar').disabled = $('preview').disabled = true;
-    if (!g.saved) g.goal = +$('count').value;
-    g.xr.start(root, g.saved);
+    g.goal = +$('count').value;
+    g.xr.start(root);
   });
   on('preview', () => {
     g.mode = 'preview';
@@ -159,8 +146,8 @@ function controls() {
   });
   on('action', () => g.action());
   on('restart', () => g.start(g.goal));
-  on('repair', () => g.repair());
-  on('retry', () => g.repair());
+  on('repair', () => g.retry());
+  on('retry', () => g.retry());
   for (const name of ['cycle', 'move', 'remove', 'undo', 'cancel']) on(name, () => g.edit(name));
   on('left', () => (view.az -= 0.24));
   on('right', () => (view.az += 0.24));
@@ -254,6 +241,7 @@ async function loop(time) {
       await g.render({
         views: [v],
         eye: v.camera.eye,
+        time,
         hit,
         dt: previous ? Math.min(150, time - previous) : 16,
         light: v.light,

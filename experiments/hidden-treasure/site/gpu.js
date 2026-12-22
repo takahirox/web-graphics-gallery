@@ -76,7 +76,7 @@ export class Renderer {
       0,
       new Uint8Array(w.memory.buffer, offset, this.end * 32),
     );
-    this.uniform = buffer(624, B.UNIFORM | B.COPY_DST);
+    this.uniform = buffer(608, B.UNIFORM | B.COPY_DST);
     this.health = buffer(8, B.STORAGE | B.COPY_SRC | B.COPY_DST);
     this.histories = new Map();
     this.emptyHistory = buffer(historyBytes(1), B.STORAGE);
@@ -115,7 +115,10 @@ export class Renderer {
     const module = d.createShaderModule({ code });
     const inspect = d.createComputePipeline({ layout, compute: { module, entryPoint: 'inspect' } });
     const project = d.createComputePipeline({ layout, compute: { module, entryPoint: 'project' } });
-    const remember = d.createComputePipeline({ layout, compute: { module, entryPoint: 'remember' } });
+    const remember = d.createComputePipeline({
+      layout,
+      compute: { module, entryPoint: 'remember' },
+    });
     const blend = {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
@@ -146,7 +149,14 @@ export class Renderer {
         },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: !patch, depthCompare: 'less' },
       });
-    const result = { bind, inspect, project, remember, patch: pipeline(true), model: pipeline(false) };
+    const result = {
+      bind,
+      inspect,
+      project,
+      remember,
+      patch: pipeline(true),
+      model: pipeline(false),
+    };
     this.cache.set(key, result);
     return result;
   }
@@ -204,7 +214,10 @@ export class Renderer {
     light,
     rays,
     blank = false,
-    aim,
+    placing = false,
+    requireClearance = false,
+    probing = false,
+    read = true,
     profile = false,
   }) {
     const d = this.device,
@@ -251,10 +264,10 @@ export class Renderer {
       });
     }
     if (reproject) enc.clearBuffer(this.viewerDepth);
-    const u = new Float32Array(156);
+    const u = new Float32Array(152);
     u[148] = reproject ? 1 : 0;
     let history;
-    if (depth && !aim && (objects.length || blank)) {
+    if (depth && (objects.length || blank)) {
       history = this.histories.get(eyeKey);
       if (history?.width !== depth.width || history.height !== depth.height) {
         history?.buffer.destroy();
@@ -273,10 +286,8 @@ export class Renderer {
       if (history.time != null && history.time === previousTime) u[150] = 1;
       history.time = time;
     }
-    if (aim) {
-      u[149] = 1;
-      u.set(aim, 152);
-    }
+    u[149] = Number(probing);
+    u[151] = requireClearance ? 2 : Number(placing);
     u.set(camera.projection);
     u.set(camera.view, 16);
     u.set(depth?.projection ?? camera.projection, 32);
@@ -291,7 +302,7 @@ export class Renderer {
     const marker = hit && !blank;
     if (hit) u.set(hit, 96);
     if (marker) {
-      passDesc.occlusionQuerySet = this.reticle;
+      if (read) passDesc.occlusionQuerySet = this.reticle;
       u.set(hit.slice(0, 3), 140);
     }
     d.queue.writeBuffer(this.uniform, 0, u);
@@ -335,9 +346,9 @@ export class Renderer {
     if (list.length) pass.draw(this.split, list.length);
     if (marker) {
       pass.setPipeline(pipe.patch);
-      pass.beginOcclusionQuery(0);
+      if (read) pass.beginOcclusionQuery(0);
       pass.draw(6, 1, 0, 5);
-      pass.endOcclusionQuery();
+      if (read) pass.endOcclusionQuery();
     }
     pass.end();
     // Replace this eye's limits in submission order, independent of mapAsync.
@@ -348,15 +359,20 @@ export class Renderer {
       save.dispatchWorkgroups(Math.ceil(depth.width / 8), Math.ceil(depth.height / 8));
       save.end();
     }
+    if (!read) {
+      d.queue.submit([enc.finish()]);
+      return Promise.resolve({ healthy: true, supported: !!marker });
+    }
     // Copy only a small center aperture. IDs are written by the winning fragment.
     const b =
       this.pool.pop() ??
       d.createBuffer({ size: 1536, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    enc.copyTextureToBuffer(
-      { texture: this.ids, origin: [x + Math.floor(vw / 2) - 2, y + Math.floor(vh / 2) - 2] },
-      { buffer: b, bytesPerRow: 256 },
-      [5, 5],
-    );
+    if (!placing)
+      enc.copyTextureToBuffer(
+        { texture: this.ids, origin: [x + Math.floor(vw / 2) - 2, y + Math.floor(vh / 2) - 2] },
+        { buffer: b, bytesPerRow: 256 },
+        [5, 5],
+      );
     enc.copyBufferToBuffer(this.health, 0, b, 1280, 8);
     // The footprint probes alone cannot prove that the thin ring survived
     // rasterization, sensor clipping and the virtual depth test.
@@ -372,14 +388,17 @@ export class Renderer {
     return b.mapAsync(GPUMapMode.READ).then(() => {
       const bytes = b.getMappedRange(),
         a = new Uint32Array(bytes);
-      let id = a[130];
+      let id = placing ? 0 : a[130];
       for (let row = 0; row < 5; row++)
         for (let col = 0; col < 5; col++) if (a[row * 64 + col] !== id) id = 0;
       const times = new BigUint64Array(bytes, 1296, 2);
       const result = {
         id,
-        healthy: !!a[320],
-        supported: !!a[321] && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
+        healthy: !!(a[320] & 1),
+        pickingCovered: !!(a[320] & 2),
+        veto: a[321] === 2,
+        clearCenter: a[321] === 3,
+        supported: (a[321] === 1 || a[321] === 3) && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
         gpu: timed ? Number(times[1] - times[0]) / 1e6 : null,
       };
       b.unmap();
