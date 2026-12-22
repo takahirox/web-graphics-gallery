@@ -1360,15 +1360,43 @@ export async function exerciseXR(page) {
     await f.session.end();
     document.querySelector('#count').value = '1';
     f.origin = [0, 0, 0, 0];
-    // A hole beside the center leaves the hit usable but prevents all
-    // 25 picking pixels from agreeing, even with a visible chest.
     for (const gpu of [false, true]) {
       f.gpu = gpu;
       f.format = gpu ? 'unsigned-short' : 'float32';
       f.focus = floor;
-      f.patch = 55;
       f.depth = 'floor';
       f.noAnchors = false;
+      // With no samples, a sensor behind the viewer can project across
+      // the eye plane. Neither that nor aligned zero depth measures a wall.
+      f.patch = undefined;
+      f.elevation = 0.09;
+      f.zeroDepth = true;
+      for (const behind of [0, 0.1]) {
+        f.behind = behind;
+        const label = f.format + ' behind ' + behind;
+        await begin();
+        await step(3);
+        check(g.xr.depthMode === 'probing' && !g.obstructions.length, 'false veto ' + label);
+        f.session.depthActive = false;
+        await step(31, 100);
+        check(g.xr.depthMode === 'off' && g.target, 'floor lost after fallback ' + label);
+        await f.device.queue.onSubmittedWorkDone();
+        await step();
+        await click();
+        await step();
+        check(
+          g.count === 1 && floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001),
+          'missed original floor hit ' + label,
+        );
+        await f.session.end();
+      }
+      f.behind = 0;
+      f.elevation = undefined;
+      f.zeroDepth = false;
+
+      // A hole beside the center leaves the hit usable but prevents all
+      // 25 picking pixels from agreeing, even with a visible chest.
+      f.patch = 55;
       f.blocked = true;
       const attempts = f.rebuilds;
       await begin();

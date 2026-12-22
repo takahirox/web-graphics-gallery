@@ -304,11 +304,11 @@ export class Game {
       const supported = results.every((r) => r.supported) && (!obstructed || clear);
       const current = sequence > this.accepted;
       if (depthReads.delete(sequence)) {
-        // Only a measured veto can extend a known blocker or outlive
-        // the draw. Withholding the ring for missing clearance cannot.
+        // An unusable projection can withhold the ring for this draw.
+        // Only a measured veto persists across depth gaps and fallback.
         if (supported && clear) {
           if (obstructed || depthReads.size) this.clearSpot(candidate.p, sequence);
-        } else if (results.some((r) => r.veto) || (current && !supported && !obstructed)) {
+        } else if (results.some((r) => r.veto)) {
           this.rememberBlocker(candidate.p, sequence);
           if (
             !current &&
