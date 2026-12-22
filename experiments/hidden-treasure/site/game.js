@@ -35,7 +35,7 @@ export class Game {
         return !this.w.item(i, 5) || (this.phase === 'open' && this.w.status(8) === key);
     return false;
   }
-  invalidate() {
+  invalidate({ keepObstructions = false } = {}) {
     this.epoch++;
     // A paused XR session can retain its last projection indefinitely, and
     // the preview canvas can still show a hiding draw during handoff.
@@ -44,7 +44,7 @@ export class Game {
     if (this.pending) this.metric('input dropped', 'state changed');
     this.discardAnchor();
     this.pending = this.aim = this.target = null;
-    this.obstructions = [];
+    if (!keepObstructions) this.obstructions = [];
     this.sequence = this.accepted = 0;
     this.depthReads = new Map();
     this.id = this.lastID = 0;
@@ -105,7 +105,7 @@ export class Game {
       if (this.mode === 'ar' && this.xr.useAnchors && this.count) w.pause();
     }
     this.index = Math.min(this.index, Math.max(0, this.count - 1));
-    this.invalidate();
+    this.invalidate({ keepObstructions: true });
     this.xr.release(false);
     this.update();
   }
@@ -193,6 +193,13 @@ export class Game {
     }
     return candidate;
   }
+  rememberBlocker(p) {
+    // Coalesce jitter without truncating the 18 cm neighborhood of any
+    // measured point. Keep the center fixed so the radius stays bounded.
+    const entry = this.obstructions.find((b) => distance(p, b.p) < 0.02);
+    if (entry) entry.radius = Math.max(entry.radius, 0.18 + distance(p, entry.p));
+    else this.obstructions.push({ p, radius: 0.18 });
+  }
   // Freeze the displayed pose for validation. Later observations may
   // disprove it but never extend the placement deadline.
   hide(input) {
@@ -210,9 +217,7 @@ export class Game {
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
     )
       candidate = null;
-    // Keep one observation per blocked neighborhood until local clearance
-    // or invalidation. Sweeping across a blocker must not forget its near edge.
-    const nearby = (p) => distance(candidate.p, p) < 0.18;
+    const nearby = ({ p, radius }) => distance(candidate.p, p) < radius;
     const atBlocker = () => candidate && this.obstructions.some(nearby);
     if (missing && atBlocker()) candidate = null;
     this.aim = candidate;
@@ -230,9 +235,9 @@ export class Game {
     }
     // Missing or inconclusive depth must not outrank a pending veto.
     // During negotiation a stalled first sample ages out with hit grace.
-    const earlierDepth = () => {
+    const earlierDepth = (before = sequence) => {
       for (const [id, submitted] of this.depthReads) {
-        if (id > this.accepted && id < sequence && (!probing || time - submitted <= 200))
+        if (id > this.accepted && id < before && (!probing || time - submitted <= 200))
           return true;
       }
       return false;
@@ -240,7 +245,7 @@ export class Game {
     if (candidate && measured) this.depthReads.set(sequence, time);
     const waiting = missing && earlierDepth();
     const tap = pending && candidate && !pending.submitted && !waiting;
-    if (tap) pending.submitted = true;
+    if (tap) pending.submitted = sequence;
     if (tap && create) this.provisional = create(candidate);
     const objects = this.objects();
     const reads = views.map((v) => {
@@ -273,14 +278,17 @@ export class Game {
       // An earlier read can also have found a blocker since this draw.
       const obstructed = (measured || missing) && atBlocker();
       const supported = results.every((r) => r.supported) && (!obstructed || clear);
-      const uncertain = supported && !results.every((r) => r.corroborated) && earlierDepth();
+      const uncertain = supported && !clear && earlierDepth();
       if (candidate && sequence > this.accepted && (!missing || probing || !supported)) {
         // A provisional startup target can stay interactive without
         // retiring an earlier sensor submission.
         if (!supported || (!missing && !uncertain)) this.accepted = sequence;
         if (!supported) {
           this.metric('rejected', 'obstructed');
-          if (measured && !obstructed) this.obstructions.push(candidate.p);
+          // A ring withheld solely for missing clearance must not grow
+          // the blocked region as the aim moves across a depth hole.
+          if (measured && (!obstructed || results.some((r) => r.veto)))
+            this.rememberBlocker(candidate.p);
           this.aim = this.target = null;
           if (this.pending) this.drop('obstructed');
         } else if (
@@ -299,23 +307,24 @@ export class Game {
         }
       }
       if (tap && this.pending === pending) {
-        if (!supported || (this.mode === 'ar' && performance.now() - pending.tap > 250))
-          this.drop('blocked or late');
-        else if (uncertain) {
-          // A sensor buffer can turn out to contain only holes. Retry
-          // the frozen tap on a live frame within the original deadline.
-          this.discardAnchor();
-          pending.submitted = false;
-        } else {
+        if (!supported) this.drop('blocked');
+        else pending.validated = true;
+      }
+      // Keep the frozen pose and its live-frame anchor while earlier reads
+      // settle. A hole at the center cannot retire a possible foreground veto.
+      const intent = this.pending;
+      if (intent?.validated && !earlierDepth(intent.submitted)) {
+        if (this.mode === 'ar' && performance.now() - intent.tap > 250) this.drop('late');
+        else {
           this.pending = null;
-          const key = w.place(...pending.p, pending.yaw, pending.yaw, this.slot);
+          const key = w.place(...intent.p, intent.yaw, intent.yaw, this.slot);
           if (key) {
-            this.metric('placed ms', performance.now() - pending.tap);
+            this.metric('placed ms', performance.now() - intent.tap);
             this.index = this.moving ? this.index : this.count - 1;
             this.moving = false;
             const anchor = this.provisional;
             this.provisional = null;
-            this.invalidate();
+            this.invalidate({ keepObstructions: true });
             this.xr.release(false);
             if (anchor) this.xr.attach(key, anchor);
           } else {
