@@ -93,8 +93,9 @@ in one area. It is no substitute for checking real surroundings.
   time constant decreasing linearly to zero at 10 cm displacement. This
   damps alternating errors without dragging the ring between distant hits.
   Keep the last pose through at most 200 ms of dropout (six 30 Hz frames)
-  within 14 cm and about 9° of the camera observation. A clear blocker,
-  viewer loss or reference change cancels it immediately.
+  within 14 cm and about 9° of the camera observation. Rejected hits more
+  than 10 cm behind that pose leave this grace period intact. A clear
+  blocker, viewer loss or reference change cancels it immediately.
 * An AR tap freezes the displayed pose (maximum age 220 ms on the browser
   clock). A subsequent XR submission validates that location and requests
   an [anchor](https://immersive-web.github.io/anchors/) there during the
@@ -160,7 +161,9 @@ in one area. It is no substitute for checking real surroundings.
   even if its chest was collected. Check the mapping against every other
   available verified anchor, including collected and undo-only chests.
   A disagreement discards the tentative mapping and restarts acquisition
-  before creating replacement anchors.
+  before creating replacement anchors. Both anchors involved in the
+  disagreement must remain visible and agree throughout the next settling
+  window, even if a different anchor supplies the new mapping.
   Without a correspondence keep the old round concealed. Unreported
   coherent drift remains possible.
 * Null or emulated viewer poses, hidden sessions, frame gaps over 250 ms

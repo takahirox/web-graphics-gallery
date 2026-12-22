@@ -188,7 +188,9 @@ export function installXR() {
           emulatedPosition: f.fakeHit,
         }),
       });
-      const hits = [hit(f.hitPoint ?? f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
+      const hits = f.dropPrimary
+        ? []
+        : [hit(f.hitPoint ?? f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
       if (f.extra) hits.unshift(hit(f.extra, f.extraSlope ?? 1.57));
       return hits;
     },
@@ -1457,7 +1459,61 @@ export async function exerciseXR(page) {
       );
       await f.session.end();
     }
+    async function tabletopDropouts(depth) {
+      f.ungranted = !depth;
+      f.focus = [0, 0.74, 0];
+      f.distance = 1.1;
+      f.elevation = 0.45;
+      const wall = (offset) => [
+        0,
+        f.focus[1] - offset * Math.sin(f.elevation),
+        -offset * Math.cos(f.elevation),
+      ];
+      f.extra = wall(0.45);
+      const dt = 1000 / 30;
+      await begin();
+      await step(8, dt);
+      check(g.xr.depthMode === (depth ? 'enabled' : 'off'), 'depth mode before dropouts');
+      const action = document.querySelector('#action');
+      let availability = '',
+        ring = '';
+      for (let i = 1; i <= 20; i++) {
+        f.dropPrimary = i % 5 === 0;
+        await step(1, dt);
+        availability += g.target && !action.disabled ? '1' : '0';
+        ring += (await f.read()).sum > 0 ? '1' : '0';
+      }
+      check(
+        availability === '1'.repeat(20) && ring === availability,
+        `tabletop with depth ${depth}, Place ${availability}, ring ${ring}`,
+      );
+      // A wall in front of the same retained pose still vetoes the tap.
+      await click();
+      f.extra = wall(-0.45);
+      await step(1, dt);
+      check(!g.target && action.disabled && !g.pending && !g.count && !f.anchors.size, 'near wall');
+      await dark();
+      f.extra = wall(0.45);
+      f.dropPrimary = false;
+      await step(2, dt);
+      const pose = g.aim.p.slice();
+      await click();
+      f.dropPrimary = true;
+      await step(1, dt);
+      const [anchor] = f.anchors;
+      check(
+        g.count === 1 &&
+          anchor &&
+          pose.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
+          pose.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
+        'lost frozen tabletop tap with depth ' + depth,
+      );
+      f.extra = undefined;
+      f.dropPrimary = false;
+      await f.session.end();
+    }
     for (const depth of [true, false]) {
+      await tabletopDropouts(depth);
       await tiltTap(depth);
       await tiltTap(depth, 'wall');
       await tiltTap(depth, 'floor');
@@ -1556,17 +1612,21 @@ export async function exerciseXR(page) {
       await step(9);
       check(g.id === 1 && w.status(5) === 1 && f.anchors.size === 2, 'first chest remaining');
       const time = w.status(6);
-      const [firstAnchor] = f.anchors;
+      const [firstAnchor, collectedAnchor] = f.anchors;
       const x = firstAnchor.anchorSpace[0];
       f.reset([1, 0, 0, 0], false);
       firstAnchor.anchorSpace[0] = x + 0.15;
-      for (let i = 0; i < 9; i++) {
-        await step();
-        check(
-          !g.ready && !g.id && !g.objects().length && w.status(6) === time,
-          'conflicting anchors revealed X=' + w.item(0, 0) + ' with depth ' + depth,
-        );
-        await dark();
+      for (const tracked of [true, false, true]) {
+        if (tracked) f.anchors.add(collectedAnchor);
+        else f.anchors.delete(collectedAnchor);
+        for (let i = 0; i < 9; i++) {
+          await step();
+          check(
+            !g.ready && !g.id && !g.objects().length && w.status(6) === time,
+            'conflicting anchors revealed X=' + w.item(0, 0) + ' with depth ' + depth,
+          );
+          await dark();
+        }
       }
       firstAnchor.anchorSpace[0] = x;
       await step(9);
