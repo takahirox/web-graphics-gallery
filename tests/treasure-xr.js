@@ -189,7 +189,7 @@ export function installXR() {
         }),
       });
       const hits = [hit(f.hitPoint ?? f.focus, f.wall ? 1.57 : (f.slope ?? 0))];
-      if (f.extra) hits.unshift(hit(f.extra, 1.57));
+      if (f.extra) hits.unshift(hit(f.extra, f.extraSlope ?? 1.57));
       return hits;
     },
   };
@@ -517,10 +517,50 @@ export async function exerciseXR(page) {
         }
       }
     }
+    async function recoverAtBlocker() {
+      const attempts = f.rebuilds;
+      const mode = g.xr.depthMode;
+      for (const event of ['repair', 'nullPose']) {
+        const label = event + ' / ' + mode + ' / ' + f.session.depthDataFormat;
+        if (mode === 'enabled') {
+          check(g.target, 'initial floor before ' + label);
+          f.centerDepth = 0.42;
+          await step(2);
+          f.centerDepth = 0;
+          await expectBlocked('missing initial blocker ' + label);
+          // A clear read from before the interruption must not clear the
+          // measured veto when it finally arrives after recovery.
+          f.centerDepth = undefined;
+        }
+        const held = holdReads();
+        const stale = step();
+        held.restore();
+        f.centerDepth = 0;
+        if (event === 'repair') await click('repair');
+        else {
+          f.nullPose = true;
+          await step();
+          f.nullPose = false;
+        }
+        check(!g.ready, 'did not pause ' + label);
+        await step(9);
+        check(g.ready && g.xr.depthMode === mode, 'did not recover ' + label);
+        await expectBlocked('lost blocker after ' + label);
+        held.reads[0]();
+        await stale;
+        await expectBlocked('stale clearance after ' + label);
+        check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind blocker ' + label);
+        f.centerDepth = undefined;
+        await step();
+        if (mode === 'enabled') check(g.target, 'fresh clearance after ' + label);
+        else await expectBlocked('hit-only clearance after ' + label);
+      }
+    }
     async function revisitBlockedFloor() {
       f.focus = floor;
       await step(9);
       check(g.target && g.xr.depthMode === 'enabled', 'floor before blocked sweep');
+      await recoverAtBlocker();
       f.blocked = true;
       const sweep = [0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.17, 0.179];
       for (const x of sweep) {
@@ -1340,6 +1380,7 @@ export async function exerciseXR(page) {
       await expectBlocked('fallback ignored foreground ' + f.format);
       check(f.rebuilds === attempts && !f.anchors.size, 'anchor behind foreground ' + f.format);
       f.blocked = false;
+      await recoverAtBlocker();
       f.focus = [0.24, 0, 0];
       await f.device.queue.onSubmittedWorkDone();
       await step();
@@ -1375,7 +1416,7 @@ export async function exerciseXR(page) {
     f.depth = 'floor';
     f.gpu = false;
     f.noAnchors = false;
-    for (const depth of [true, false]) {
+    async function tiltTap(depth, extra) {
       f.ungranted = !depth;
       f.focus = floor;
       f.distance = 3.1;
@@ -1386,21 +1427,41 @@ export async function exerciseXR(page) {
       await step();
       check(g.xr.depthMode === (depth ? 'enabled' : 'off'), 'depth mode before tilt');
       const eye = g.eye;
+      const attempts = f.rebuilds;
       await click();
       // Pitch down around the same eye. The new ray hits the floor 15 cm closer.
       f.elevation += 0.022;
       f.distance = eye[1] / Math.sin(f.elevation);
       f.focus = [0, 0, eye[2] - f.distance * Math.cos(f.elevation)];
+      if (extra) {
+        const offset = 0.005;
+        f.extra = [0, offset * Math.sin(f.elevation), f.focus[2] + offset * Math.cos(f.elevation)];
+        if (extra === 'floor') f.extraSlope = 0.16;
+      }
       await step();
+      f.extra = f.extraSlope = undefined;
+      if (extra === 'wall') {
+        check(
+          !g.pending && !g.count && !f.anchors.size && f.rebuilds === attempts,
+          'tilt ignored nearer wall with depth ' + depth,
+        );
+        await f.session.end();
+        return;
+      }
       const [anchor] = f.anchors;
       check(
         g.count === 1 &&
           anchor &&
           floor.every((v, i) => Math.abs(w.item(0, i) - v) < 0.001) &&
           floor.every((v, i) => Math.abs(anchor.anchorSpace[i] - v) < 0.001),
-        'tilt lost frozen floor pose with depth ' + depth,
+        'tilt lost frozen floor pose with depth ' + depth + ' / extra ' + extra,
       );
       await f.session.end();
+    }
+    for (const depth of [true, false]) {
+      await tiltTap(depth);
+      await tiltTap(depth, 'wall');
+      await tiltTap(depth, 'floor');
     }
     f.ungranted = false;
     f.focus = floor;

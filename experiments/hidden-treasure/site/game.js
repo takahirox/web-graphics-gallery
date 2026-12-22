@@ -37,7 +37,7 @@ export class Game {
         return !this.w.item(i, 5) || (this.phase === 'open' && this.w.status(8) === key);
     return false;
   }
-  invalidate({ keepObstructions = false } = {}) {
+  invalidate({ keepObstructions = false, retireReads = false } = {}) {
     this.epoch++;
     // A paused XR session can retain its last projection indefinitely, and
     // the preview canvas can still show a hiding draw during handoff.
@@ -48,9 +48,9 @@ export class Game {
     this.pending = this.aim = this.target = null;
     if (!keepObstructions) {
       this.obstructions = [];
-      this.depthReads = new Map();
       this.sequence = 0;
     }
+    if (!keepObstructions || retireReads) this.depthReads = new Map();
     this.accepted = this.sequence;
     this.id = this.lastID = 0;
     this.notice = '';
@@ -60,10 +60,12 @@ export class Game {
     this.provisional?.then((anchor) => anchor?.delete());
     this.provisional = null;
   }
-  interrupt() {
+  interrupt({ spaceChanged = false } = {}) {
     this.renderer.resetVisibility();
     this.w.pause();
-    this.invalidate();
+    // Pausing retires in-flight reads, but a missing pose supplies no
+    // clearance for measurements in the same reference space.
+    this.invalidate({ keepObstructions: !spaceChanged, retireReads: true });
     this.update();
   }
   start(count) {
@@ -292,8 +294,8 @@ export class Game {
       });
     });
     return Promise.all(reads).then((results) => {
-      // Edits and lost candidates retire the UI result. The measurements
-      // remain relevant until tracking or the round is reset.
+      // Edits and lost candidates retire the UI result. Interruptions
+      // also retire unfinished measurements by replacing the read map.
       if (this.depthReads !== depthReads) return;
       const healthy = measured && results.every((r) => r.healthy);
       const clear = healthy && results.every((r) => r.clearCenter);
