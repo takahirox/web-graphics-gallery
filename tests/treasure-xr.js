@@ -454,14 +454,76 @@ export async function exerciseXR(page) {
         await step();
         check(g.target, 'center clearance after delayed veto');
       }
+      f.centerDepth = 0.21;
+      await step();
+      check(!g.target, 'foreground at origin');
+      f.focus = [0.16, 0, 0];
+      f.centerDepth = undefined;
+      await step();
+      check(g.target, 'clear floor beside foreground');
+      f.focus = floor;
+      f.centerDepth = 0.21;
+      f.patch = 60;
+      await step();
+      await expectBlocked('neighboring clearance erased foreground at origin');
+      await dark();
+      f.patch = f.centerDepth = undefined;
+      await step();
+      check(g.target && !f.anchors.size, 'clearance at origin');
+      await interruptedVeto('wall');
       f.distance = undefined;
+    }
+    async function interruptedVeto(interruption) {
+      const count = g.count;
+      const firstX = count && w.item(0, 0);
+      const anchors = f.anchors.size;
+      const action = document.querySelector('#action');
+      for (const tapEarly of [false, true]) {
+        const held = holdReads();
+        f.centerDepth = 0.21;
+        const veto = step();
+        held.restore();
+        if (interruption === 'move') await click('move');
+        else {
+          f.wall = true;
+          await step();
+          f.wall = false;
+        }
+        f.patch = 60;
+        await step();
+        if (tapEarly) {
+          action.click();
+          await step();
+        }
+        held.reads[0]();
+        await veto;
+        check(!g.target && action.disabled, 'lost pending veto after ' + interruption);
+        action.click();
+        await step();
+        check(
+          !g.target &&
+            !g.pending &&
+            g.count === count &&
+            f.anchors.size === anchors &&
+            (!count || w.item(0, 0) === firstX),
+          'placed through delayed foreground after ' + interruption,
+        );
+        f.patch = f.centerDepth = undefined;
+        await step();
+        check(g.target && !action.disabled, 'clearance after interrupted veto');
+        if (interruption === 'move') {
+          await click('cancel');
+          await step();
+        }
+      }
     }
     async function revisitBlockedFloor() {
       f.focus = floor;
       await step(9);
       check(g.target && g.xr.depthMode === 'enabled', 'floor before blocked sweep');
       f.blocked = true;
-      for (const x of [0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.17, 0.179]) {
+      const sweep = [0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.17, 0.179];
+      for (const x of sweep) {
         f.focus = [x, 0, 0];
         await step(1, 1000 / 30);
         check(!g.target, 'foreground during sweep');
@@ -485,9 +547,19 @@ export async function exerciseXR(page) {
       f.blocked = f.zeroDepth = false;
       await step();
       check(g.target && !document.querySelector('#action').disabled, 'clear floor after sweep');
+      // Recheck each blocked spot before testing an unrelated sensor gap.
+      for (const x of [...sweep, 0.2, 0]) {
+        f.focus = [x, 0, 0];
+        await step(3);
+        check(g.target, 'clear floor at ' + x);
+      }
     }
     async function editAtBlocker() {
       f.focus = [0.5, 0, 0];
+      f.distance = 0.45;
+      await step(9);
+      await interruptedVeto('move');
+      f.distance = undefined;
       await step(9);
       check(g.count === 1 && g.target, 'second spot before editing');
       const firstX = w.item(0, 0);
@@ -1246,6 +1318,37 @@ export async function exerciseXR(page) {
     await f.session.end();
     document.querySelector('#count').value = '1';
     f.origin = [0, 0, 0, 0];
+    // A hole beside the center leaves the hit usable but prevents all
+    // 25 picking pixels from agreeing, even with a visible chest.
+    for (const gpu of [false, true]) {
+      f.gpu = gpu;
+      f.format = gpu ? 'unsigned-short' : 'float32';
+      f.focus = floor;
+      f.patch = 55;
+      f.depth = 'floor';
+      await begin();
+      await step(3);
+      check(
+        g.target && g.xr.depthMode === 'probing',
+        'aperture hole blocked hiding or enabled depth',
+      );
+      await step(106);
+      check(g.target && g.xr.depthMode === 'off', 'aperture hole did not negotiate fallback');
+      await click();
+      await step();
+      await click();
+      await step();
+      await click();
+      f.depth = 'far';
+      await step(9);
+      check(g.id === 1 && (await f.read()).sum > 0, 'aperture fallback pick');
+      await click();
+      await step(67);
+      check(g.phase === 'done', 'aperture fallback completion');
+      await f.session.end();
+    }
+    f.patch = undefined;
+    f.depth = 'floor';
     f.gpu = false;
     f.noAnchors = false;
     await begin();

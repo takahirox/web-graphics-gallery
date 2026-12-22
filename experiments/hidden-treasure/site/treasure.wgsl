@@ -163,6 +163,18 @@ fn covered(uv:vec2f) -> bool {
   let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
   return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && sensorDepth(sensorUV,f.mapping.alignment,false)>0.;
 }
+// Match the pixel centers of the 5×5 ID copy in gpu.js. Only negotiation
+// needs this test. A local hole does not invalidate a placement hit.
+fn pickingCovered() -> bool {
+  let size=f.viewport.zw;
+  let center=floor(size*0.5)+0.5;
+  for(var y=-2;y<=2;y++){
+    for(var x=-2;x<=2;x++){
+      if !covered((center+vec2f(f32(x),f32(y)))/size) {return false;}
+    }
+  }
+  return true;
+}
 fn footprintPoint(j:i32) -> vec3f {
   return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
 }
@@ -241,9 +253,12 @@ fn inspect(){
     if covered(uv) {n++;}
   }
   // Latch failures across hunt submissions until the CPU pauses play.
-  // During hiding, health only governs virtual objects and negotiation.
-  let usable=u32(n>=6u && (f.probing==0. || covered(vec2f(0.5))));
-  if f.placing!=0. {health[0]=usable;}
+  // Report picking coverage separately from overall view health.
+  let usable=u32(n>=6u);
+  if f.placing!=0. {
+    health[0]=usable;
+    if f.probing!=0. && usable!=0u && pickingCovered() {health[0] |= 2u;}
+  }
   else {health[0] &= usable;}
   if f.hit.w<=0. {
     health[1]=0u;
