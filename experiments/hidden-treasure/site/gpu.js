@@ -298,8 +298,8 @@ export class Renderer {
       return Promise.resolve({ healthy: false });
     }
     const pipe = this.pipelines(format, depth?.format === 'r16uint');
-    // Some drivers compile the fragment shader only on the first rasterized
-    // draw. Exercise the marker and its query once with an invisible pixel.
+    // Drivers can compile separate fragment shaders with and without an
+    // active query. Warm both held contact and release with an invisible pixel.
     const prepare = placing && !room && !pipe.prepared && !hit;
     if (prepare) {
       pipe.prepared = true;
@@ -396,6 +396,7 @@ export class Renderer {
     if (marker || prepare) {
       if (prepare) pass.setViewport(x, y, 1, 1, 0, 1);
       pass.setPipeline(pipe.patch);
+      if (prepare) pass.draw(6, 1, 0, 5);
       if (read) pass.beginOcclusionQuery(0);
       pass.draw(6, 1, 0, 5);
       if (read) pass.endOcclusionQuery();
