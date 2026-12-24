@@ -24,7 +24,7 @@ export async function directTouch(page) {
         'idle marker or button',
       );
     };
-    const tap = async (u, v, delay = 0) => {
+    const tap = async (u, v, delay = 0, beforeTap) => {
       await f.step();
       await f.device.queue.onSubmittedWorkDone();
       await f.step();
@@ -32,6 +32,7 @@ export async function directTouch(page) {
         y = Math.round(v * innerHeight);
       check(document.elementFromPoint(x, y) === root, 'obstructed screen ' + x + ',' + y);
       const start = performance.now();
+      beforeTap?.();
       await tapAt(x, y);
       await g.touch?.pick;
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
@@ -78,7 +79,27 @@ export async function directTouch(page) {
       check(g.phase === 'seek' && session === f.session && g.ready, 'same session');
     };
     Object.assign(f, { distance: 1.2, viewShift: 0.08, transientOnly: true });
+    const left = [-0.42, 0, 0],
+      right = [0.42, 0, 0];
+    const nativeOrder = async () => {
+      // The first deliberate tap follows a completed, short-lived select.
+      // No earlier marker draw from a gesture can hide cold pipeline costs.
+      f.hitPoint = left;
+      await tap(68 / 390, 0.5, 0, () => f.select(left));
+      await f.step();
+      check(g.count === 1 && Math.abs(item(0)[0] + 0.42) < 0.001, 'first native tap');
+      f.hitPoint = right;
+      let end;
+      await tap(290 / 390, 0.5, 0, () => {
+        end = f.select(right, true, true);
+      });
+      check(g.count === 1 && g.pending, 'unfinished native selection placed');
+      end();
+      await f.step(2);
+      check(g.count === 1 && !g.pending && !g.touch, 'late native cancellation');
+    };
     await start(3);
+    await nativeOrder();
     const routes = (node) =>
       node.dispatchEvent(new Event('beforexrselect', { bubbles: true, cancelable: true }));
     check(
@@ -115,16 +136,8 @@ export async function directTouch(page) {
     f.select([0, 0, 0], true);
     send('pointerup', 1, 179);
     await f.step();
-    check(!g.count && !g.pending && !g.touch, 'cancelled XR selection');
-    // Warm the software adapter's first marker pipeline before latency checks.
-    send('pointerdown', 1, 179);
-    f.select([0, 0, 0]);
-    await f.step();
-    send('pointercancel', 1, 179);
-    const left = [-0.42, 0, 0],
-      right = [0.42, 0, 0];
-    await surface(left, true);
-    check(g.count === 1 && f.subscriptions === 1, 'short transient input');
+    check(g.count === 1 && !g.pending && !g.touch, 'cancelled XR selection');
+    check(f.subscriptions === 1, 'short transient input');
     await surface([0, 0, 0], true);
     await surface(right, true);
     check(g.count === 3 && f.anchors.size === 3, 'three anchored taps');
@@ -146,6 +159,33 @@ export async function directTouch(page) {
     await f.step(8);
     await beginHunt();
     const reads = f.hitReads;
+    // Delay the CPU result through a fully hidden frame and two clear frames.
+    // The original tap must still fail even though the chest is visible again.
+    const initialPick = g.renderer.pick.bind(g.renderer);
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    let evidence;
+    g.renderer.pick = (...args) => {
+      evidence = initialPick(...args);
+      return held;
+    };
+    await tapAt(82, 400);
+    check(g.touch?.released && (await evidence)?.id === g.w.item(0, 4), 'initial left pixel');
+    f.depth = 'near';
+    await f.step();
+    check(!(await f.read()).sum, 'intervening blocker did not hide the chests');
+    f.depth = 'far';
+    await f.step(2);
+    check((await f.read()).sum > 0, 'visibility did not recover');
+    g.renderer.pick = initialPick;
+    release(await evidence);
+    await g.touch.pick;
+    check(g.pending?.id === g.w.item(0, 4), 'initial pick expired before confirmation');
+    await f.step(2);
+    check(g.ready && g.phase === 'seek' && !g.pending && !g.w.status(5), 'blocked during pick');
+    trace.push({ x: 82, y: 400, interveningBlocker: true, found: g.w.status(5) });
     await tap(0.7, 0.25);
     f.distance = 2.1;
     await f.step(8);
@@ -197,6 +237,17 @@ export async function directTouch(page) {
     await tap(0.5, 0.5);
     await f.step(67);
     check(g.phase === 'done' && f.hitReads === reads, 'hunt without hit tests');
+    await f.session.end();
+
+    Object.assign(f, {
+      ungranted: true,
+      noHit: false,
+      depth: 'floor',
+      offset: 0,
+      viewShift: 0.08,
+    });
+    await start(3);
+    await nativeOrder();
     await f.session.end();
 
     Object.assign(f, {

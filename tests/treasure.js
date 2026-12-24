@@ -99,8 +99,8 @@ async function play(landscape = false) {
     const el = p.locator('#' + id);
     await el.tap({ timeout: 6000 });
   };
-  const stage = (phase) =>
-    p.waitForFunction((phase) => g.phase === phase, phase, { timeout: 8000 });
+  const stage = (phase, timeout = 8000) =>
+    p.waitForFunction((phase) => g.phase === phase, phase, { timeout });
   const move = async (x) => {
     const cd = await p.context().newCDPSession(p);
     const touch = (type, pos) =>
@@ -212,16 +212,30 @@ async function play(landscape = false) {
   await p.waitForFunction(() => !g.pending && !g.touch);
   assert.equal(await p.evaluate(() => g.w.status(5)), 0);
   await shot('hunt');
-  await point([first[0], 0.075, first[2]], true);
-  await stage('open');
-  await p.waitForFunction(() => g.w.status(9) > 700);
-  await shot('discovery');
-  await stage('seek');
-  assert.equal(await p.evaluate(() => g.w.status(5)), 1);
-  await p.waitForFunction(() => g.screen);
-  assert.equal(await p.evaluate(() => g.w.item(0, 5)), 1);
-  await point([second[0], 0.075, second[2]], true);
-  await stage('done');
+  const discoveries = [];
+  for (const [i, [x, , z]] of [first, second].entries()) {
+    const start = performance.now();
+    await point([x, 0.075, z], true);
+    await stage('open');
+    const opened = performance.now();
+    const found = await p.evaluate(() => [g.w.status(5), g.w.item(0, 5), g.w.item(1, 5)]);
+    assert.deepEqual(found, [i + 1, 1, i]);
+    if (!i) {
+      await p.waitForFunction(() => g.w.status(9) > 700);
+      await shot('discovery');
+    }
+    // Animation advances at most 150 ms per preview draw. Allow SwiftShader
+    // time for all 13+ frames independently of the tap-to-open deadline.
+    await stage(i ? 'done' : 'seek', 30000);
+    discoveries.push({
+      found: found[0],
+      openMs: Math.round(opened - start),
+      animationMs: Math.round(performance.now() - opened),
+    });
+    if (!i) await p.waitForFunction(() => g.screen);
+  }
+  results[landscape ? 'landscape' : 'portrait'].discoveries = discoveries;
+  console.log(landscape ? 'landscape' : 'portrait', discoveries);
   await shot('complete');
   await tap();
   await stage('hide');
