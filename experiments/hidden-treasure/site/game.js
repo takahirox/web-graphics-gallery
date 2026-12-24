@@ -1,4 +1,4 @@
-import { project, screenRay } from './camera.js';
+import { screenRay } from './camera.js';
 import { distance, Immersion, placementRadius } from './xr.js';
 export const phases = ['hide', 'pass', 'seek', 'open', 'done'];
 const blockerRadius = 0.18;
@@ -72,7 +72,11 @@ export class Game {
     this.xr.release();
     this.renderer.resetVisibility();
     this.w.start(count);
-    if (this.mode === 'ar') this.xr.subscribe();
+    if (this.mode === 'ar') {
+      this.xr.subscribe();
+      // Wait for the initial placement draw before accepting the first tap.
+      this.covered = true;
+    }
     this.invalidate();
     this.moving = false;
     this.index = 0;
@@ -140,8 +144,8 @@ export class Game {
       screen,
       ray: screenRay(screen.camera, uv),
       start: performance.now(),
-      pick: this.count ? this.renderer.pick(screen, uv).catch(() => ({ failed: true })) : null,
     });
+    if (this.count) touch.pick = this.renderer.pick(screen, uv).catch(() => ({ failed: true }));
     this.notice = '';
     if (this.mode === 'ar' && this.aiming) this.xr.requestRay(touch);
     return touch;
@@ -413,7 +417,13 @@ export class Game {
       // Keep the frozen pose and its live-frame anchor while earlier reads
       // settle. A hole at the center cannot retire a possible foreground veto.
       const intent = this.pending;
-      if (intent?.validated && !this.earlierDepth(intent.p, intent.submitted)) {
+      // A local hit can already be in flight when selectstart arrives.
+      const native = this.touch?.native;
+      if (
+        intent?.validated &&
+        (!native || native.selected) &&
+        !this.earlierDepth(intent.p, intent.submitted)
+      ) {
         if (this.mode === 'ar' && performance.now() - intent.tap > 250) this.drop('late');
         else {
           this.pending = null;
@@ -454,6 +464,7 @@ export class Game {
       this.w.tick(dt);
       return this.hide(input);
     }
+    if (this.touch && this.touch.screen.eyeKey !== eyeKey) this.drop('view changed');
     const { epoch, frames } = this;
     const intent = frames.some((f) => f.intent) ? null : this.pending;
     const frame = { dt, eye, intent };
@@ -461,16 +472,15 @@ export class Game {
     if (frames.reduce((ms, f) => ms + f.dt, 0) > 250) this.interrupt();
     const objects = this.objects();
     const privateView = this.phase === 'pass' || this.phase === 'done';
+    // Track the contact from pointerdown, even before the CPU knows its ID.
+    const contact = this.touch?.screen ?? this.pending;
     const reads = views.map((v) =>
       this.renderer.draw({
         ...v,
         objects,
         light,
         rays,
-        pick:
-          this.pending && v.eyeKey === this.pending.eyeKey
-            ? project(v.camera, this.pending.point)
-            : null,
+        confirm: !!contact && v.eyeKey === contact.eyeKey,
         blank: !this.ready,
         read: !privateView || this.covered || !!v.room,
       }),

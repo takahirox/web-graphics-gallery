@@ -83,6 +83,7 @@ export class Renderer {
       new Uint8Array(w.memory.buffer, offset, this.end * 32),
     );
     this.uniform = buffer(608, B.UNIFORM | B.COPY_DST);
+    this.contact = buffer(48, B.STORAGE | B.COPY_SRC | B.COPY_DST);
     this.health = buffer(8, B.STORAGE | B.COPY_SRC | B.COPY_DST);
     this.histories = new Map();
     this.emptyHistory = buffer(historyBytes(1), B.STORAGE);
@@ -157,6 +158,10 @@ export class Renderer {
       });
     const result = {
       bind,
+      confirm: d.createComputePipeline({
+        layout: 'auto',
+        compute: { module, entryPoint: 'confirm' },
+      }),
       inspect,
       project,
       remember,
@@ -210,24 +215,31 @@ export class Renderer {
     const d = this.device;
     const b = d.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
-      const enc = d.createCommandEncoder();
-      enc.copyTextureToBuffer({ texture: this.ids, origin }, { buffer: b }, [1, 1]);
-      d.queue.submit([enc.finish()]);
-      await b.mapAsync(GPUMapMode.READ);
-      const bytes = b.getMappedRange();
-      const id = new Uint32Array(bytes)[0];
-      if (!id) return null;
       const center = [
         (origin[0] - viewport.x + 0.5) / viewport.width,
         (origin[1] - viewport.y + 0.5) / viewport.height,
       ];
-      return { id, point: screenRay(camera, center).at(new Float32Array(bytes)[1]) };
+      const { eye, dir } = screenRay(camera, center);
+      d.queue.writeBuffer(this.contact, 0, new Float32Array([...eye, 0, ...dir]));
+      // The GPU can reproject this exact fragment while mapAsync is pending.
+      const enc = d.createCommandEncoder();
+      enc.copyTextureToBuffer(
+        { texture: this.ids, origin },
+        { buffer: this.contact, offset: 32 },
+        [1, 1],
+      );
+      enc.copyBufferToBuffer(this.contact, 32, b, 0, 4);
+      d.queue.submit([enc.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      const id = new Uint32Array(b.getMappedRange())[0];
+      return id ? { id } : null;
     } finally {
       b.destroy();
     }
   }
   draw({
     pick,
+    confirm,
     color,
     z,
     size,
@@ -258,7 +270,10 @@ export class Renderer {
       this.ids = d.createTexture({
         size,
         format: 'rg32uint',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.COPY_SRC |
+          GPUTextureUsage.TEXTURE_BINDING,
       });
       if (room)
         this.z = d.createTexture({
@@ -283,6 +298,13 @@ export class Renderer {
       return Promise.resolve({ healthy: false });
     }
     const pipe = this.pipelines(format, depth?.format === 'r16uint');
+    // Some drivers compile the fragment shader only on the first rasterized
+    // draw. Exercise the marker and its query once with an invisible pixel.
+    const prepare = placing && !room && !pipe.prepared && !hit;
+    if (prepare) {
+      pipe.prepared = true;
+      read = true;
+    }
     const reproject = depth && depth.view.some((v, i) => v !== camera.view[i]);
     // One extra word flags unbounded projections for this view.
     const bytes = reproject ? (depth.width * depth.height + 1) * 4 : 4;
@@ -330,10 +352,8 @@ export class Renderer {
     for (const [i, item] of list.entries()) u.set(item, 100 + i * 8);
     const marker = hit && !blank;
     if (hit) u.set(hit, 96);
-    if (marker) {
-      if (read) passDesc.occlusionQuerySet = this.markerQuery;
-      u.set(hit.slice(0, 3), 140);
-    }
+    if ((marker || prepare) && read) passDesc.occlusionQuerySet = this.markerQuery;
+    if (marker) u.set(hit.slice(0, 3), 140);
     d.queue.writeBuffer(this.uniform, 0, u);
     const group = d.createBindGroup({
       layout: pipe.bind,
@@ -373,13 +393,31 @@ export class Renderer {
     if (list.length) pass.draw(6, list.length);
     pass.setPipeline(pipe.model);
     if (list.length) pass.draw(this.split, list.length);
-    if (marker) {
+    if (marker || prepare) {
+      if (prepare) pass.setViewport(x, y, 1, 1, 0, 1);
       pass.setPipeline(pipe.patch);
       if (read) pass.beginOcclusionQuery(0);
       pass.draw(6, 1, 0, 5);
       if (read) pass.endOcclusionQuery();
     }
     pass.end();
+    if (confirm) {
+      const check = enc.beginComputePass();
+      check.setPipeline(pipe.confirm);
+      check.setBindGroup(
+        0,
+        d.createBindGroup({
+          layout: pipe.confirm.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: this.uniform } },
+            { binding: 5, resource: { buffer: this.contact } },
+            { binding: 6, resource: this.ids.createView() },
+          ],
+        }),
+      );
+      check.dispatchWorkgroups(1);
+      check.end();
+    }
     // Replace this eye's limits in submission order, independent of mapAsync.
     if (history) {
       const save = enc.beginComputePass();
@@ -396,7 +434,8 @@ export class Renderer {
       this.pool.pop() ??
       d.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const origin = pixel(viewport, pick);
-    if (origin) enc.copyTextureToBuffer({ texture: this.ids, origin }, { buffer: b }, [1, 1]);
+    if (confirm) enc.copyBufferToBuffer(this.contact, 32, b, 0, 4);
+    else if (origin) enc.copyTextureToBuffer({ texture: this.ids, origin }, { buffer: b }, [1, 1]);
     enc.copyBufferToBuffer(this.health, 0, b, 8, 8);
     if (marker) {
       enc.resolveQuerySet(this.markerQuery, 0, 1, this.resolve, 0);
@@ -412,7 +451,7 @@ export class Renderer {
         a = new Uint32Array(bytes);
       const times = new BigUint64Array(bytes, 24, 2);
       const result = {
-        id: origin ? a[0] : 0,
+        id: confirm || origin ? a[0] : 0,
         healthy: !!(a[2] & 1),
         veto: a[3] === 2,
         clearCenter: a[3] === 3,

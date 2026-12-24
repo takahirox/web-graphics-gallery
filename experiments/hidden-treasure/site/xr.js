@@ -375,9 +375,13 @@ export class Immersion {
     listen('selectend', (e) => {
       const input = this.input;
       if (input?.source !== e.inputSource) return;
-      if (!input.selected && input.touch && input.touch === this.game.touch)
+      // A completed screen select can precede the overlay pointerdown.
+      // Retain its snapshot for matchInput's short correlation window.
+      input.ended = true;
+      if (!input.selected && this.game.touch?.native === input) {
         this.game.cancelTouch();
-      this.input = null;
+        this.game.update();
+      }
     });
     this.sourceFor(
       'requestHitTestSourceForTransientInput',
@@ -421,12 +425,12 @@ export class Immersion {
   }
   matchInput(touch) {
     const input = this.input;
-    if (!input || !touch || input.touch || Math.abs(input.start - touch.start) > 120) return;
+    if (!input || !touch || touch.native || Math.abs(input.start - touch.start) > 120) return;
     const { dir, eye } = touch.ray;
     const dot = dir.reduce((n, v, i) => n - v * input.matrix[8 + i], 0);
-    if (dot / Math.hypot(...dir) > 0.999 && distance(eye, input.matrix.slice(12)) < 0.08)
-      input.touch = touch;
-    if (input.touch && input.sample) touch.sample = input.sample;
+    if (dot / Math.hypot(...dir) > 0.999 && distance(eye, input.matrix.slice(12)) < 0.08) {
+      touch.native = input;
+    }
   }
   screenInput({ frame, inputSource: source, type }) {
     if (!this.transient || source.targetRayMode !== 'screen' || !this.game.aiming) return;
@@ -443,7 +447,7 @@ export class Immersion {
   sampleInput(frame) {
     const input = this.input;
     const source = this.transient?.source;
-    if (!input || !source) return;
+    if (!input || input.ended || !source) return;
     const groups = safe(() => frame.getHitTestResultsForTransientInput(source));
     const group = groups?.find((g) => g.inputSource === input.source);
     if (!group?.results.length) return;
@@ -451,7 +455,6 @@ export class Immersion {
     const poses = this.poses(group.results);
     if (poses.length) {
       input.sample = { poses, seen: performance.now() };
-      if (input.touch) input.touch.sample = input.sample;
     }
   }
   poses(results) {
@@ -466,7 +469,10 @@ export class Immersion {
     const frozen = g.touch.screen?.camera;
     if (frozen && distance(frozen.eye, current.eye) > 0.18) return { blocked: true };
     this.sampleInput(frame);
-    const sample = g.touch.sample;
+    const native = g.touch.native;
+    // Do not let a matching local hit bypass an unfinished or cancelled select.
+    if (native && !native.selected) return { blocked: !!native.ended };
+    const sample = native?.sample ?? g.touch.sample;
     const local = this.localRay?.source;
     const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? []) : [];
     // A newer local foreground hit must also be able to veto a cached result.

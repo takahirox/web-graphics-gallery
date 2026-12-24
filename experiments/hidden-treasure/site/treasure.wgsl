@@ -32,6 +32,29 @@ struct History {
   limits: array<vec2f>, // nearest valid sensor and viewer depths, in their own grids
 }
 @group(0) @binding(4) var<storage,read_write> history: History;
+// A single outstanding contact owns this buffer until cancellation or commit.
+// A lost fragment stays lost across subsequent clear frames and CPU readbacks.
+struct Contact {
+  eye: vec4f,
+  ray: vec4f,
+  id: u32,
+  depth: f32,
+}
+@group(0) @binding(5) var<storage,read_write> contact: Contact;
+@group(0) @binding(6) var ids: texture_2d<u32>;
+@compute @workgroup_size(1)
+fn confirm(){
+  if contact.id==0u {return;}
+  let point=contact.eye.xyz+contact.ray.xyz*contact.depth;
+  let clip=f.mapping.projection*(f.mapping.view*vec4f(point,1));
+  let uv=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
+  if clip.w>0. && all(uv>=vec2f(0)) && all(uv<vec2f(1)){
+    let pixel=vec2i(f.viewport.xy+uv*f.viewport.zw);
+    if textureLoad(ids,pixel,0).x==contact.id {return;}
+  }
+  contact.id=0u;
+}
+
 const unknown = 0xffffffffu;
 const minDepth = 0.08;
 const maxDepth = 12.;
@@ -312,7 +335,11 @@ fn vertex(p:vec3f,n:vec3f,m:u32,i:u32)->Surface{
 @vertex fn plane(@builtin(vertex_index) k:u32,@builtin(instance_index) i:u32)->Surface{
   let corners=array(vec2f(-1,-1),vec2f(1,-1),vec2f(1,1),vec2f(-1,-1),vec2f(1,1),vec2f(-1,1));
   let q=corners[k]*select(0.39,f.hit.w,i==5u);
-  return vertex(vec3f(q.x,0.001,q.y),vec3f(0,1,0),select(10u,11u,i==5u),i);
+  var s=vertex(vec3f(q.x,0.001,q.y),vec3f(0,1,0),select(10u,11u,i==5u),i);
+  // One-pixel startup draw. With no hit, inspect sets health[1] to zero
+  // and shade discards the fragment.
+  if i==5u && f.hit.w==0. {s.clip=vec4f(corners[k],0.,1.);}
+  return s;
 }
 
 // Slab intersection in coffer coordinates. Rotate rays into the moving lid.
@@ -416,8 +443,9 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:vec2u}
   }
   let o=f.objects[s.index];
   if m==11u{
+    if health[1]==0u || health[1]==2u {discard;}
     let r=length(s.local.xz)/f.hit.w;
-    if health[1]==0u || health[1]==2u || r>1. || (r<0.945 && r>0.06){discard;}
+    if r>1. || (r<0.945 && r>0.06){discard;}
     // A thin foreground edge may cover only part of an otherwise usable ring.
     if f.sun.w>0. && supportEvidence(s.world)<0 {discard;}
     return Pixel(vec4f(0.38,1.,0.85,1.),vec2u(0));

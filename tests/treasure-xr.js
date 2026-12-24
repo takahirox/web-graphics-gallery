@@ -225,7 +225,7 @@ export function installXR() {
       return hits;
     },
   };
-  f.select = (p, cancelled = false) => {
+  f.select = (p, cancelled = false, deferEnd = false) => {
     const { x, y, z } = f.view.transform.position;
     const yaw = Math.atan2(x - p[0], z - p[2]);
     const el = Math.atan2(y - p[1], Math.hypot(x - p[0], z - p[2]));
@@ -234,11 +234,16 @@ export function installXR() {
       targetRaySpace: {},
       pose: transform([x, y, z], yaw, el),
     });
-    for (const name of cancelled
-      ? ['selectstart', 'selectend']
-      : ['selectstart', 'select', 'selectend'])
+    const dispatch = (name) =>
       f.session.dispatchEvent(Object.assign(new Event(name), { inputSource, frame }));
-    f.native = null;
+    dispatch('selectstart');
+    if (!cancelled) dispatch('select');
+    const end = () => {
+      dispatch('selectend');
+      f.native = null;
+    };
+    if (deferEnd) return end;
+    end();
   };
   f.reset = (origin, known) => {
     const [x, y, z, a] = origin;
