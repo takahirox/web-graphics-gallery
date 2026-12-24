@@ -234,12 +234,20 @@ export class Game {
           gap < 0.1 && this.mode === 'ar' ? 1 - Math.exp(-dt / (55 * (1 - gap / 0.1))) : 1;
         const p =
           blend === 1 ? hit.p.slice() : hit.p.map((v, i) => aim.p[i] + blend * (v - aim.p[i]));
-        candidate = { p, yaw: hit.yaw, time, seen: now, eye, camera: current };
+        candidate = {
+          p,
+          yaw: hit.yaw,
+          time: hit.time ?? time,
+          seen: hit.seen ?? now,
+          eye,
+          camera: current,
+        };
         if (aim) this.metric('aim delta mm', Math.round(distance(p, aim.p) * 1000));
       } else if (
         this.mode === 'ar' &&
         aim &&
         time - aim.time <= 200 &&
+        now - aim.seen <= 200 &&
         distance(eye, aim.eye) < 0.14
       )
         candidate = aim;
@@ -428,11 +436,12 @@ export class Game {
       // Keep the frozen pose and its live-frame anchor while earlier reads
       // settle. A hole at the center cannot retire a possible foreground veto.
       const intent = this.pending;
-      // A local hit can already be in flight when selectstart arrives.
+      // A select can arrive during local readback. Let support() rank its
+      // hits against the frozen pose before committing the placement.
       const native = this.touch?.native;
       if (
         intent?.validated &&
-        (!native || native.selected) &&
+        (!native || native.ranked) &&
         !this.earlierDepth(intent.p, intent.submitted)
       ) {
         if (this.mode === 'ar' && performance.now() - intent.tap > 250) this.drop('late');

@@ -356,8 +356,46 @@ export async function directTouch(page) {
       await f.session.end();
     }
 
+    // A matching select can arrive before the local frame or while its
+    // placement readback is outstanding. Both orders must honor a nearer wall.
+    Object.assign(f, { transientOnly: false, noTransient: false });
+    for (const timing of ['before', 'during', 'clear']) {
+      await start(1);
+      f.hitPoint = left;
+      await tapAt(68, 400);
+      const select = () => {
+        f.wall = timing !== 'clear';
+        if (f.wall) f.hitPoint = left.map((v, i) => (v + g.eye[i]) / 2);
+        f.select(left);
+        check(g.touch?.native?.selected, 'unmatched select ' + timing);
+        f.wall = false;
+        f.hitPoint = left;
+      };
+      if (timing === 'before') select();
+      else {
+        const draw = g.renderer.draw;
+        g.renderer.draw = async (args) => {
+          const result = draw.call(g.renderer, args);
+          check(args.hit && g.pending?.submitted, 'missing local placement read');
+          await new Promise((resolve) => setTimeout(resolve, 18));
+          select();
+          return result;
+        };
+        await f.step();
+        g.renderer.draw = draw;
+      }
+      await f.step(2);
+      check(!g.pending && !g.touch, 'unfinished select ' + timing);
+      if (timing === 'clear')
+        check(
+          g.count === 1 && f.anchors.size === 1 && Math.abs(item(0)[0] - left[0]) < 0.001,
+          'lost valid late select',
+        );
+      else check(!g.count && !f.anchors.size, 'placed behind wall ' + timing + ' readback');
+      await f.session.end();
+    }
+
     // Only the local ray reports hits while the matched screen input is held.
-    f.transientOnly = false;
     await start(1);
     for (const mode of ['cancel', 'wall', 'expired', 'floor']) {
       f.hitPoint = left;
@@ -395,6 +433,48 @@ export async function directTouch(page) {
     await f.session.end();
 
     Object.assign(f, { ungranted: false, emptyTransient: false, noHit: false });
+    // The sole support observation is at pointerdown. Selecting at 150 ms
+    // must not restart its 200 ms lifetime while waiting for sensor clearance.
+    for (const route of ['transient', 'both']) {
+      f.transientOnly = route === 'transient';
+      await start(1);
+      check(g.xr.depthMode === 'enabled', 'depth before held select');
+      for (const age of [330, 210, 180]) {
+        const attempts = f.rebuilds;
+        f.session.depthActive = false;
+        f.hitPoint = left;
+        send('pointerdown', 1, 68);
+        const finish = f.selectStart(left);
+        check(g.touch?.native?.hits.length, 'missing initial hit via ' + route);
+        f.noHit = true;
+        await f.step(1, 150);
+        send('pointerup', 1, 68);
+        finish();
+        await Promise.resolve();
+        await f.step(1, 15);
+        check(g.pending?.needsClearance && !g.count, 'missing held pose via ' + route);
+        f.session.depthActive = true;
+        await f.step(1, age - 165);
+        await f.step();
+        check(!g.pending && !g.touch, 'unfinished held select via ' + route);
+        if (age > 200)
+          check(
+            !g.count && !f.anchors.size && f.rebuilds === attempts,
+            'expired ' + age + ' ms hit via ' + route,
+          );
+        else
+          check(
+            g.count === 1 &&
+              f.anchors.size === 1 &&
+              f.rebuilds === attempts + 1 &&
+              Math.abs(item(0)[0] - left[0]) < 0.001,
+            'lost fresh hit via ' + route,
+          );
+        f.noHit = false;
+      }
+      await f.session.end();
+    }
+
     for (const native of [true, false]) {
       f.transientOnly = native;
       await start(1);

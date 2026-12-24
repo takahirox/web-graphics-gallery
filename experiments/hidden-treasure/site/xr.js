@@ -452,16 +452,19 @@ export class Immersion {
     const group = groups?.find((g) => g.inputSource === input.source);
     if (!group?.results.length) return;
     // Snapshot plain poses before the event frame/input source expires.
-    const poses = this.poses(group.results);
+    const poses = this.poses(group.results, this.last);
     if (poses.length) {
-      input.hits.push({ poses, time: this.last, seen: performance.now() });
+      input.ranked = false;
+      input.hits.push(...poses);
     }
   }
-  poses(results) {
+  poses(results, time) {
+    // Keep both clocks on each pose through ranking and delayed clearance.
+    const seen = performance.now();
     return results
       .map((r) => safe(() => pose(r.getPose(this.space))))
       .filter(Boolean)
-      .map((t) => ({ p: xyz(t.position), up: t.matrix[5] }));
+      .map((t) => ({ p: xyz(t.position), up: t.matrix[5], time, seen }));
   }
   support(frame, current, time) {
     const { game: g } = this;
@@ -471,7 +474,7 @@ export class Immersion {
     this.sampleInput(frame);
     const native = g.touch.native;
     const local = this.localRay?.source;
-    const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? []) : [];
+    const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? [], time) : [];
     const localCount = poses.length;
     const now = performance.now();
     const recent = (hit) => time - hit.time <= 200 && now - hit.seen <= 200;
@@ -480,10 +483,11 @@ export class Immersion {
     if (native) {
       native.hits = native.hits.filter(recent);
       if (!native.selected) {
-        if (poses.length) native.hits.push({ poses, time, seen: now });
+        native.hits.push(...poses);
         return { blocked: !!native.ended };
       }
-      for (const held of native.hits) poses.push(...held.poses);
+      poses.push(...native.hits);
+      native.ranked = true;
     }
     const sample = g.touch.sample;
     if (sample && now - sample.seen <= 200) poses.push(...sample.poses);
@@ -495,7 +499,8 @@ export class Immersion {
     let nearest = Infinity;
     let nearestLocal;
     let blocked = false;
-    for (const [index, { p, up }] of poses.entries()) {
+    for (const [index, pose] of poses.entries()) {
+      const { p, up } = pose;
       // Reject results for a different ray, even if a runtime ignores offsetRay.
       const ray = g.touch.ray;
       const along =
@@ -526,7 +531,7 @@ export class Immersion {
         continue;
       }
       const score = range + (1 - up) + Math.min(gap, 0.12);
-      candidates.push({ p, range, score, yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]) });
+      candidates.push({ ...pose, range, score, yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]) });
     }
     // Local hits processed immediately can still veto later results. Use
     // their ranges only, never renew a floor pose's age by replaying it.
@@ -539,7 +544,9 @@ export class Immersion {
     // A reliable intersection also vetoes a retained hit behind it, even
     // when the nearer surface is too steep to support the chest.
     const limit = nearest + hitTolerance;
-    const hit = candidates.filter((c) => c.range <= limit).sort((a, b) => a.score - b.score)[0];
+    const hit = candidates
+      .filter((c) => c.range <= limit)
+      .sort((a, b) => a.score - b.score || b.time - a.time)[0];
     if (hit) {
       const tap = g.pending;
       if (!tap?.p) return { hit };
