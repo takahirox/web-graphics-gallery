@@ -306,8 +306,13 @@ export class Game {
       missing &&
       !probing &&
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
-    )
-      candidate = null;
+    ) {
+      // A fast tap may have a physical hit before its first depth frame.
+      // Keep the frozen pose and original deadline, but require a fresh
+      // measurement before submitting it for placement.
+      if (pending && !pending.submitted) pending.needsClearance = true;
+      else candidate = null;
+    }
     const atBlocker = () =>
       candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
     // Falling back to hit tests supplies no clearance for a measured veto.
@@ -337,7 +342,10 @@ export class Game {
     // Any eye can veto a hit. Only a clear center in every eye can retire it.
     if (candidate && views.some((v) => v.depth)) depthReads.set(sequence, { time, p: candidate.p });
     // During negotiation a stalled first sample ages out with hit grace.
-    const waiting = candidate && !allMeasured && this.earlierDepth(candidate.p, sequence);
+    const waiting =
+      candidate &&
+      !allMeasured &&
+      (pending?.needsClearance || this.earlierDepth(candidate.p, sequence));
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
     if (tap && create && !atBlocker()) this.provisional = create(candidate);
@@ -349,7 +357,7 @@ export class Game {
         light,
         rays,
         placing: true,
-        requireClearance: allMeasured && atBlocker(),
+        requireClearance: allMeasured && (pending?.needsClearance || atBlocker()),
         objects: missing && !probing ? [] : objects,
         hit: candidate && [...candidate.p, placementRadius],
         read: !!(

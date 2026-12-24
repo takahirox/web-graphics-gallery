@@ -167,10 +167,10 @@ export async function directTouch(page) {
       f.hitPoint = right;
       let end;
       await tap(290 / 390, 0.5, 0, () => {
-        end = f.select(right, true, true);
+        end = f.selectStart(right);
       });
       check(g.count === 1 && g.pending, 'unfinished native selection placed');
-      end();
+      end(true);
       await f.step(2);
       check(g.count === 1 && !g.pending && !g.touch, 'late native cancellation');
     };
@@ -326,6 +326,68 @@ export async function directTouch(page) {
     await start(3);
     await nativeOrder();
     await f.session.end();
+
+    // Only the local ray reports hits while the matched screen input is held.
+    f.transientOnly = false;
+    await start(1);
+    for (const mode of ['cancel', 'wall', 'expired', 'floor']) {
+      f.hitPoint = left;
+      f.noHit = false;
+      f.emptyTransient = mode !== 'wall';
+      send('pointerdown', 1, 68);
+      const finish = f.selectStart(left);
+      check(g.touch?.native, 'matched held input');
+      f.emptyTransient = true;
+      if (mode === 'wall') {
+        // Halfway to the floor pose sampled at selectstart.
+        f.hitPoint = left.map((v, i) => (v + g.eye[i]) / 2);
+        f.wall = true;
+      }
+      await Promise.resolve();
+      const before = f.hitReads;
+      await f.step(2);
+      // A later background hit cannot clear the nearer wall.
+      f.wall = false;
+      f.hitPoint = left;
+      await f.step();
+      check(f.hitReads === before + 3, 'local hit sampling during ' + mode);
+      f.noHit = true;
+      if (mode === 'expired') await f.step(3, 75);
+      send('pointerup', 1, 68);
+      await f.step();
+      check(!g.count && g.pending && !f.anchors.size, 'placed before select');
+      finish(mode === 'cancel');
+      await f.step(mode === 'expired' ? 8 : 2);
+      check(!g.pending && !g.touch, 'unfinished held ' + mode);
+      if (mode === 'floor')
+        check(g.count === 1 && Math.abs(item(0)[0] - left[0]) < 0.001, 'lost held floor');
+      else check(!g.count && !f.anchors.size, 'unexpected held placement ' + mode);
+    }
+    await f.session.end();
+
+    Object.assign(f, { ungranted: false, emptyTransient: false, noHit: false });
+    for (const native of [true, false]) {
+      f.transientOnly = native;
+      await start(1);
+      check(g.xr.depthMode === 'enabled', 'depth before tap');
+      for (const outcome of ['expired', 'blocked', 'clear']) {
+        root.addEventListener('pointerup', () => (f.session.depthActive = false), { once: true });
+        // Keep the remembered obstruction away from the subsequent clear tap.
+        await surface(outcome === 'blocked' ? right : left, native);
+        check(g.pending?.p && !g.count && !f.anchors.size, 'first frame depth gap');
+        if (outcome === 'expired') await f.step(3, 100);
+        f.session.depthActive = true;
+        f.blocked = outcome === 'blocked';
+        await f.step();
+        check(!g.pending && !g.touch, 'unfinished depth recovery ' + outcome);
+        f.blocked = false;
+        await f.step();
+        if (outcome === 'clear')
+          check(g.count === 1 && Math.abs(item(0)[0] - left[0]) < 0.001, 'lost tap after gap');
+        else check(!g.count && !f.anchors.size, 'placed after ' + outcome);
+      }
+      await f.session.end();
+    }
 
     Object.assign(f, {
       noTransient: true,
