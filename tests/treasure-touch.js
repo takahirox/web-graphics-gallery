@@ -327,6 +327,35 @@ export async function directTouch(page) {
     await nativeOrder();
     await f.session.end();
 
+    // A foreground wall must survive a later floor hit on the same contact,
+    // even when only one of the two hit-test APIs is available.
+    for (const route of ['transient', 'local', 'both']) {
+      f.transientOnly = route === 'transient';
+      f.noTransient = route === 'local';
+      await start(1);
+      const attempts = f.rebuilds;
+      f.hitPoint = left.map((v, i) => (v + g.eye[i]) / 2);
+      f.wall = true;
+      send('pointerdown', 1, 68);
+      const finish = f.noTransient ? null : f.selectStart(left);
+      check(!!g.touch?.native === !!finish, 'wrong wall input via ' + route);
+      await Promise.resolve();
+      const before = f.hitReads;
+      await f.step(2);
+      check(f.hitReads === before + (route === 'both' ? 4 : 2), 'missing wall hit via ' + route);
+      f.wall = false;
+      f.hitPoint = left;
+      await f.step();
+      send('pointerup', 1, 68);
+      finish?.();
+      await f.step(2);
+      check(
+        !g.count && !g.pending && !g.touch && !f.anchors.size && f.rebuilds === attempts,
+        'placed behind held wall via ' + route,
+      );
+      await f.session.end();
+    }
+
     // Only the local ray reports hits while the matched screen input is held.
     f.transientOnly = false;
     await start(1);
@@ -388,6 +417,45 @@ export async function directTouch(page) {
       }
       await f.session.end();
     }
+
+    // A single local hit precedes release. Only depth returns afterwards.
+    f.noTransient = true;
+    await start(1);
+    check(g.xr.depthMode === 'enabled', 'depth before held tap');
+    for (const outcome of ['cancelled', 'expired', 'blocked', 'clear']) {
+      const attempts = f.rebuilds;
+      const blocked = outcome === 'blocked';
+      const x = blocked ? 290 : 68;
+      f.hitPoint = blocked ? right : left;
+      f.noHit = false;
+      f.session.depthActive = false;
+      send('pointerdown', 1, x);
+      await Promise.resolve();
+      await f.step();
+      check(g.aim && !g.target && !g.pending, 'missing unconfirmed floor ' + outcome);
+      f.noHit = true;
+      send(outcome === 'cancelled' ? 'pointercancel' : 'pointerup', 1, x);
+      await Promise.resolve();
+      check(!g.count && f.rebuilds === attempts, 'placed before depth recovery');
+      if (outcome === 'expired') await f.step(3, 100);
+      f.blocked = blocked;
+      f.session.depthActive = true;
+      await f.step(2);
+      check(!g.pending && !g.touch, 'unfinished held depth recovery ' + outcome);
+      if (outcome === 'clear')
+        check(
+          g.count === 1 &&
+            f.rebuilds === attempts + 1 &&
+            f.anchors.size === 1 &&
+            Math.abs(item(0)[0] - left[0]) < 0.001,
+          'lost held floor after depth gap',
+        );
+      else
+        check(!g.count && !f.anchors.size && f.rebuilds === attempts, 'placed after held ' + outcome);
+      f.blocked = false;
+      await f.step();
+    }
+    await f.session.end();
 
     Object.assign(f, {
       noTransient: true,

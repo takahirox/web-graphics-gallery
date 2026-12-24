@@ -307,17 +307,18 @@ export class Game {
       !probing &&
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
     ) {
-      // A fast tap may have a physical hit before its first depth frame.
-      // Keep the frozen pose and original deadline, but require a fresh
-      // measurement before submitting it for placement.
-      if (pending && !pending.submitted) pending.needsClearance = true;
-      else candidate = null;
+      // The only hit may arrive while the finger is still down. releaseTouch
+      // copies the pose, its original timestamp and this clearance requirement.
+      if (pending?.submitted) candidate = null;
+      else candidate.needsClearance = true;
     }
     const atBlocker = () =>
       candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
     // Falling back to hit tests supplies no clearance for a measured veto.
     if (!allMeasured && atBlocker()) candidate = null;
     this.aim = candidate;
+    // Keep an unverified held pose out of the placement preview.
+    if (!pending && missing && candidate?.needsClearance) candidate = null;
     if (
       !candidate ||
       (this.target &&
@@ -348,7 +349,9 @@ export class Game {
       (pending?.needsClearance || this.earlierDepth(candidate.p, sequence));
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
-    if (tap && create && !atBlocker()) this.provisional = create(candidate);
+    // For unverified poses, let trackAnchors create the anchor after clearance.
+    if (tap && create && !pending.needsClearance && !atBlocker())
+      this.provisional = create(candidate);
     const objects = this.objects();
     const reads = views.map((v) => {
       return this.renderer.draw({
@@ -357,7 +360,7 @@ export class Game {
         light,
         rays,
         placing: true,
-        requireClearance: allMeasured && (pending?.needsClearance || atBlocker()),
+        requireClearance: allMeasured && (candidate?.needsClearance || atBlocker()),
         objects: missing && !probing ? [] : objects,
         hit: candidate && [...candidate.p, placementRadius],
         read: !!(

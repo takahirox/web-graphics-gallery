@@ -420,7 +420,7 @@ export class Immersion {
       this.sourceFor(
         'requestHitTestSource',
         { space: this.space, offsetRay },
-        (this.localRay = {}),
+        (this.localRay = { history: [] }),
       );
   }
   matchInput(touch) {
@@ -437,7 +437,7 @@ export class Immersion {
     if (type === 'selectstart') {
       const matrix = safe(() => pose(frame.getPose(source.targetRaySpace, this.space))?.matrix);
       if (!matrix) return;
-      this.input = { source, matrix, start: performance.now(), localHits: [] };
+      this.input = { source, matrix, start: performance.now(), hits: [] };
       this.matchInput(this.game.touch);
     }
     if (this.input?.source !== source) return;
@@ -454,7 +454,7 @@ export class Immersion {
     // Snapshot plain poses before the event frame/input source expires.
     const poses = this.poses(group.results);
     if (poses.length) {
-      input.sample = { poses, seen: performance.now() };
+      input.hits.push({ poses, time: this.last, seen: performance.now() });
     }
   }
   poses(results) {
@@ -472,21 +472,20 @@ export class Immersion {
     const native = g.touch.native;
     const local = this.localRay?.source;
     const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? []) : [];
+    const localCount = poses.length;
     const now = performance.now();
-    // Local hits may only exist between selectstart and select. Keep recent
-    // sets together so a background hit cannot erase a nearer wall.
+    const recent = (hit) => time - hit.time <= 200 && now - hit.seen <= 200;
+    // Either source can disappear before select. Rank their recent hits
+    // together so a later background sample cannot erase a nearer wall.
     if (native) {
-      native.localHits = native.localHits.filter(
-        (hit) => time - hit.time <= 200 && now - hit.seen <= 200,
-      );
+      native.hits = native.hits.filter(recent);
       if (!native.selected) {
-        if (poses.length) native.localHits.push({ poses, time, seen: now });
+        if (poses.length) native.hits.push({ poses, time, seen: now });
         return { blocked: !!native.ended };
       }
-      for (const held of native.localHits) poses.push(...held.poses);
+      for (const held of native.hits) poses.push(...held.poses);
     }
-    // A newer local foreground hit must also be able to veto a cached result.
-    const sample = native?.sample ?? g.touch.sample;
+    const sample = g.touch.sample;
     if (sample && now - sample.seen <= 200) poses.push(...sample.poses);
     const { eye } = current;
     const prior = g.aim;
@@ -494,8 +493,9 @@ export class Immersion {
     const priorRange = prior ? distance(prior.p, eye) : Infinity;
     const candidates = [];
     let nearest = Infinity;
+    let nearestLocal;
     let blocked = false;
-    for (const { p, up } of poses) {
+    for (const [index, { p, up }] of poses.entries()) {
       // Reject results for a different ray, even if a runtime ignores offsetRay.
       const ray = g.touch.ray;
       const along =
@@ -503,7 +503,10 @@ export class Immersion {
         Math.hypot(...ray.dir) ** 2;
       if (!(along > 0 && distance(ray.at(along), p) < 0.055)) continue;
       const range = distance(p, eye);
-      nearest = Math.min(nearest, range);
+      if (range < nearest) {
+        nearest = range;
+        if (index < localCount) nearestLocal = p;
+      }
       const foreground = range <= priorRange + hitTolerance;
       const gap = prior ? distance(p, prior.p) : Infinity;
       const associated = gap < 0.18 && Math.abs(p[1] - prior.p[1]) < 0.085;
@@ -524,6 +527,14 @@ export class Immersion {
       }
       const score = range + (1 - up) + Math.min(gap, 0.12);
       candidates.push({ p, range, score, yaw: Math.atan2(eye[0] - p[0], eye[2] - p[2]) });
+    }
+    // Local hits processed immediately can still veto later results. Use
+    // their ranges only, never renew a floor pose's age by replaying it.
+    if (local) {
+      const history = this.localRay.history.filter(recent);
+      for (const { p } of history) nearest = Math.min(nearest, distance(p, eye));
+      if (nearestLocal) history.push({ p: nearestLocal, time, seen: now });
+      this.localRay.history = history;
     }
     // A reliable intersection also vetoes a retained hit behind it, even
     // when the nearer surface is too steep to support the chest.
