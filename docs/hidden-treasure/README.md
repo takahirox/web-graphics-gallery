@@ -1,4 +1,9 @@
-# The Hidden Treasure · placement and recovery evidence for #27
+# The Hidden Treasure · direct touch
+
+See the [direct touch report](touch.md) for #29. The following #27
+captures and measurements document the earlier interaction.
+
+## Placement and recovery evidence for #27
 
 Follow the [play guide](../../experiments/hidden-treasure/README.md) for controls,
 safety, placement thresholds, coordinate conventions, rendering and compatibility.

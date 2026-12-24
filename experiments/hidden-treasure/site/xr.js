@@ -137,25 +137,9 @@ export class Immersion {
       });
       this.layer.blendTextureSourceAlpha = true;
       s.updateRenderState({ layers: [this.layer], depthNear: 0.035, depthFar: 20 });
-      const [space, viewer] = await Promise.all(
-        ['local', 'viewer'].map((name) => s.requestReferenceSpace(name)),
-      );
+      const space = await s.requestReferenceSpace('local');
       if (signal.aborted) return;
       this.space = space;
-      let source;
-      try {
-        source = await s.requestHitTestSource({ space: viewer, entityTypes: ['plane', 'point'] });
-      } catch (error) {
-        if (signal.aborted || (error.name !== 'NotSupportedError' && !(error instanceof TypeError)))
-          throw error;
-        source = await s.requestHitTestSource({ space: viewer });
-      }
-      if (signal.aborted) {
-        source?.cancel();
-        return;
-      }
-      if (!source) throw Error('Surface detection unavailable.');
-      this.source = source;
       this.last = null;
       this.previous = null;
       this.light = neutral();
@@ -240,7 +224,7 @@ export class Immersion {
   cleanup(message) {
     this.abort?.abort();
     this.release();
-    safe(() => this.source?.cancel());
+    this.unsubscribe();
     safe(() => this.layer?.destroy());
     this.layer = this.source = this.space = this.binding = this.session = this.probe = null;
     this.game.leave(message);
@@ -366,8 +350,127 @@ export class Immersion {
     }
     return true;
   }
+  async sourceFor(method, options, owner) {
+    const session = this.session;
+    let source;
+    try {
+      source = await session[method]({ ...options, entityTypes: ['plane', 'point'] });
+    } catch (error) {
+      if (owner.cancelled || (error.name !== 'NotSupportedError' && !(error instanceof TypeError)))
+        return;
+      source = await Promise.resolve(safe(() => session[method](options))).catch(() => null);
+    }
+    if (owner.cancelled) safe(() => source?.cancel());
+    else owner.source = source;
+  }
+  subscribe() {
+    this.unsubscribe();
+    if (!this.session.requestHitTestSourceForTransientInput) return;
+    const controller = new AbortController();
+    this.transient = { controller };
+    const listen = (name, handler) =>
+      this.session.addEventListener(name, handler, { signal: controller.signal });
+    listen('selectstart', (e) => this.screenInput(e));
+    listen('select', (e) => this.screenInput(e));
+    listen('selectend', (e) => {
+      const input = this.input;
+      if (input?.source !== e.inputSource) return;
+      if (!input.selected && input.touch && input.touch === this.game.touch)
+        this.game.cancelTouch();
+      this.input = null;
+    });
+    this.sourceFor(
+      'requestHitTestSourceForTransientInput',
+      { profile: 'generic-touchscreen' },
+      this.transient,
+    );
+  }
+  unsubscribe() {
+    if (this.transient) {
+      this.transient.controller.abort();
+      this.transient.cancelled = true;
+      safe(() => this.transient.source?.cancel());
+      this.transient = null;
+    }
+    this.cancelRay();
+  }
+  cancelRay() {
+    this.input = null;
+    if (this.localRay) {
+      this.localRay.cancelled = true;
+      safe(() => this.localRay.source?.cancel());
+      this.localRay = null;
+    }
+  }
+  requestRay(touch) {
+    // The overlay's pointer and XR input events are independent. Only the
+    // DOM gesture commits. A select may supply a match before or after down.
+    this.matchInput(touch);
+    if (!window.XRRay || !this.session.requestHitTestSource) return;
+    const {
+      eye: [x, y, z],
+      dir: [dx, dy, dz],
+    } = touch.ray;
+    const offsetRay = safe(() => new XRRay({ x, y, z }, { x: dx, y: dy, z: dz, w: 0 }));
+    if (offsetRay)
+      this.sourceFor(
+        'requestHitTestSource',
+        { space: this.space, offsetRay },
+        (this.localRay = {}),
+      );
+  }
+  matchInput(touch) {
+    const input = this.input;
+    if (!input || !touch || input.touch || Math.abs(input.start - touch.start) > 120) return;
+    const { dir, eye } = touch.ray;
+    const dot = dir.reduce((n, v, i) => n - v * input.matrix[8 + i], 0);
+    if (dot / Math.hypot(...dir) > 0.999 && distance(eye, input.matrix.slice(12)) < 0.08)
+      input.touch = touch;
+    if (input.touch && input.sample) touch.sample = input.sample;
+  }
+  screenInput({ frame, inputSource: source, type }) {
+    if (!this.transient || source.targetRayMode !== 'screen' || !this.game.aiming) return;
+    if (type === 'selectstart') {
+      const matrix = safe(() => pose(frame.getPose(source.targetRaySpace, this.space))?.matrix);
+      if (!matrix) return;
+      this.input = { source, matrix, start: performance.now() };
+      this.matchInput(this.game.touch);
+    }
+    if (this.input?.source !== source) return;
+    if (type === 'select') this.input.selected = true;
+    this.sampleInput(frame);
+  }
+  sampleInput(frame) {
+    const input = this.input;
+    const source = this.transient?.source;
+    if (!input || !source) return;
+    const groups = safe(() => frame.getHitTestResultsForTransientInput(source));
+    const group = groups?.find((g) => g.inputSource === input.source);
+    if (!group?.results.length) return;
+    // Snapshot plain poses before the event frame/input source expires.
+    const poses = this.poses(group.results);
+    if (poses.length) {
+      input.sample = { poses, seen: performance.now() };
+      if (input.touch) input.touch.sample = input.sample;
+    }
+  }
+  poses(results) {
+    return results
+      .map((r) => safe(() => pose(r.getPose(this.space))))
+      .filter(Boolean)
+      .map((t) => ({ p: xyz(t.position), up: t.matrix[5] }));
+  }
   support(frame, current, time) {
-    const { game: g, source, space } = this;
+    const { game: g } = this;
+    if (!g.touch) return {};
+    const frozen = g.touch.screen?.camera;
+    if (frozen && distance(frozen.eye, current.eye) > 0.18) return { blocked: true };
+    this.sampleInput(frame);
+    const sample = g.touch.sample;
+    const local = this.localRay?.source;
+    const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? []) : [];
+    // A newer local foreground hit must also be able to veto a cached result.
+    if (sample && performance.now() - sample.seen <= 200) poses.push(...sample.poses);
     const { eye } = current;
     const prior = g.aim;
     // Ignore rejected background hits beyond the retained surface's tolerance.
@@ -375,19 +478,19 @@ export class Immersion {
     const candidates = [];
     let nearest = Infinity;
     let blocked = false;
-    for (const result of safe(() => frame.getHitTestResults(source)) ?? []) {
-      const t = safe(() => pose(result.getPose(space)));
-      if (!t) {
-        g.metric('rejected', 'pose');
-        continue;
-      }
-      const p = xyz(t.position);
+    for (const { p, up } of poses) {
+      // Reject results for a different ray, even if a runtime ignores offsetRay.
+      const ray = g.touch.ray;
+      const along =
+        ray.dir.reduce((sum, v, i) => sum + v * (p[i] - ray.eye[i]), 0) /
+        Math.hypot(...ray.dir) ** 2;
+      if (!(along > 0 && distance(ray.at(along), p) < 0.055)) continue;
       const range = distance(p, eye);
       nearest = Math.min(nearest, range);
       const foreground = range <= priorRange + hitTolerance;
       const gap = prior ? distance(p, prior.p) : Infinity;
       const associated = gap < 0.18 && Math.abs(p[1] - prior.p[1]) < 0.085;
-      const up = t.matrix[5];
+
       if (
         up < (associated ? 0.9 : 0.94) ||
         range < (associated ? 0.16 : 0.2) ||
@@ -408,21 +511,18 @@ export class Immersion {
     // A reliable intersection also vetoes a retained hit behind it, even
     // when the nearer surface is too steep to support the chest.
     const limit = nearest + hitTolerance;
-    const hit = candidates
-      .filter((c) => c.range <= limit)
-      .sort((a, b) => a.score - b.score)[0];
+    const hit = candidates.filter((c) => c.range <= limit).sort((a, b) => a.score - b.score)[0];
     if (hit) {
       const tap = g.pending;
-      if (!tap) return { hit };
+      if (!tap?.p) return { hit };
       if (!withinMotion(tap.camera, current, 0.18, Math.cos(0.26))) return { hit, blocked: true };
       if (distance(tap.p, eye) <= limit) return { hit };
       // Pitching down shortens the ray to the same floor. Test both hits
       // against the predicted floor intersection regardless of which wins
       // the ranking. A nearer wall is never a supporting candidate.
-      const down = current.matrix[9];
+      const down = -g.touch.ray.dir[1];
       if (down <= 0) return { hit, blocked: true };
-      const floorRange = (eye[1] - tap.p[1]) / down;
-      const floor = eye.map((v, i) => v - floorRange * current.matrix[8 + i]);
+      const floor = g.touch.ray.at((g.touch.ray.eye[1] - tap.p[1]) / down);
       const sameFloor =
         distance(hit.p, floor) <= 0.1 &&
         candidates.some((c) => c.range === nearest && distance(c.p, floor) <= 0.1);
@@ -474,8 +574,8 @@ export class Immersion {
         descriptor = sub.getViewDescriptor();
       const camera = {
         eye: xyz(v.transform.position),
-        view: v.transform.inverse.matrix,
-        projection: v.projectionMatrix,
+        view: v.transform.inverse.matrix.slice(),
+        projection: v.projectionMatrix.slice(),
       };
       const privateView = g.phase === 'pass' || g.phase === 'done';
       const noDepth = privateView || this.depthMode === 'off';
@@ -510,6 +610,10 @@ export class Immersion {
         z: sub.depthStencilTexture.createView(descriptor),
       };
     });
+    // A phone presents the unpaired screen view. In a multi-view layer
+    // retain the left view for screen input, never average projections.
+    const display = views.findIndex((v) => v.eyeKey === 'none' || v.eyeKey === 'left');
+    if (display >= 0) views.push(...views.splice(display, 1));
     if (good && this.useAnchors) good = this.trackAnchors(frame);
     if (g.unmapped) good = false;
     if (!good) {

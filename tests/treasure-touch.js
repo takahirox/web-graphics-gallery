@@ -1,0 +1,247 @@
+// Use real browser pointer events and WebGPU attachments. Only the XR
+// compositor, native input source, physical poses and sensor are fixtures.
+export async function directTouch(page) {
+  await page.exposeFunction('tapAt', (x, y) => page.touchscreen.tap(x, y));
+  await page.exposeFunction('rotatePhone', () => page.setViewportSize({ width: 800, height: 390 }));
+  return page.evaluate(async () => {
+    const g = (await import('./main.js')).app,
+      f = fixture;
+    const trace = [];
+    const check = (ok, label) => {
+      if (!ok) throw Error(label + ' / ' + document.body.innerText + ' / ' + JSON.stringify(trace));
+    };
+    const root = document.querySelector('main');
+    const click = (id) => document.getElementById(id).click();
+    const settle = () => new Promise(requestAnimationFrame);
+    const start = async (count) => {
+      document.getElementById('count').value = count;
+      click('ar');
+      await settle();
+      await f.step(3);
+      check(g.ready && g.phase === 'hide' && !g.count && !g.target, 'immediate hiding');
+      check(
+        !(await f.read()).sum && document.getElementById('action').hidden,
+        'idle marker or button',
+      );
+    };
+    const tap = async (u, v, delay = 0) => {
+      await f.step();
+      await f.device.queue.onSubmittedWorkDone();
+      await f.step();
+      const x = Math.round(u * innerWidth),
+        y = Math.round(v * innerHeight);
+      check(document.elementFromPoint(x, y) === root, 'obstructed screen ' + x + ',' + y);
+      const start = performance.now();
+      await tapAt(x, y);
+      await g.touch?.pick;
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      await f.step();
+      trace.push({
+        x,
+        y,
+        phase: g.phase,
+        count: g.count,
+        found: g.w.status(5),
+        ms: Math.round(performance.now() - start),
+      });
+    };
+    const item = (i) => [0, 1, 2].map((j) => g.w.item(i, j));
+    const surface = async ([x, y, z], native = false) => {
+      const el = f.elevation ?? 0.83;
+      const dy = y - f.focus[1];
+      const depth = f.distance - dy * Math.sin(el) - z * Math.cos(el);
+      const u = (1 - f.viewShift + (1.625 * x) / depth) / 2;
+      const v = 0.5 - (dy * Math.cos(el) - z * Math.sin(el)) / depth;
+      f.hitPoint = [x, y, z];
+      if (native) {
+        f.extra = f.hitPoint; // steep first pose, followed by the valid floor
+        root.addEventListener('pointerdown', () => f.select(f.hitPoint), { once: true });
+      }
+      await tap(u, v);
+      f.extra = null;
+      if (!native) {
+        const { origin: o, direction: d } = f.ray;
+        const t = (y - o.y) / d.y;
+        check(Math.hypot(o.x + t * d.x - x, o.z + t * d.z - z) < 0.01, 'wrong local ray');
+      }
+    };
+    const beginHunt = async () => {
+      const session = f.session;
+      click('action');
+      await f.step(2);
+      check(g.phase === 'pass' && !(await f.read()).sum && f.sources === f.cancels, 'handoff');
+      f.noHit = true;
+      f.viewShift = f.ungranted ? -0.12 : 0;
+      f.depth = 'far';
+      click('action');
+      await f.step(9);
+      check(g.phase === 'seek' && session === f.session && g.ready, 'same session');
+    };
+    Object.assign(f, { distance: 1.2, viewShift: 0.08, transientOnly: true });
+    await start(3);
+    const routes = (node) =>
+      node.dispatchEvent(new Event('beforexrselect', { bubbles: true, cancelable: true }));
+    check(
+      routes(root) &&
+        !routes(document.getElementById('exit')) &&
+        !routes(document.getElementById('tip')),
+      'overlay routing',
+    );
+    // Reject cancellation, drags, two contacts and a control tap.
+    const send = (name, id, x) =>
+      root.dispatchEvent(
+        new PointerEvent(name, {
+          pointerId: id,
+          clientX: x,
+          clientY: 400,
+          isPrimary: id === 1,
+          bubbles: true,
+        }),
+      );
+    for (const mode of ['cancel', 'drag', 'pinch']) {
+      send('pointerdown', 1, 150);
+      if (mode === 'drag') send('pointermove', 1, 190);
+      if (mode === 'pinch') {
+        send('pointerdown', 2, 250);
+        send('pointerup', 2, 240);
+      }
+      send(mode === 'cancel' ? 'pointercancel' : 'pointerup', 1, 150);
+      check(!g.touch && !g.pending, mode);
+    }
+    await tapAt(45, 32);
+    check(!g.touch && !g.pending, 'control tap');
+    await f.step();
+    send('pointerdown', 1, 179);
+    f.select([0, 0, 0], true);
+    send('pointerup', 1, 179);
+    await f.step();
+    check(!g.count && !g.pending && !g.touch, 'cancelled XR selection');
+    // Warm the software adapter's first marker pipeline before latency checks.
+    send('pointerdown', 1, 179);
+    f.select([0, 0, 0]);
+    await f.step();
+    send('pointercancel', 1, 179);
+    const left = [-0.42, 0, 0],
+      right = [0.42, 0, 0];
+    await surface(left, true);
+    check(g.count === 1 && f.subscriptions === 1, 'short transient input');
+    await surface([0, 0, 0], true);
+    await surface(right, true);
+    check(g.count === 3 && f.anchors.size === 3, 'three anchored taps');
+    trace.push({ poses: [item(0), item(1), item(2)] });
+    check(
+      Math.abs(item(0)[0] + 0.42) < 0.001 && Math.abs(item(2)[0] - 0.42) < 0.001,
+      'off-center positions',
+    );
+    await tap(0.16, 0.455);
+    check(g.index === 0 && g.count === 3, 'tap select');
+    click('move');
+    await surface([-0.39, 0, -0.26], true);
+    check(!g.moving && Math.abs(item(0)[2] + 0.26) < 0.001, 'direct move');
+    click('undo');
+    await f.step(8);
+    click('remove');
+    check(g.count === 2, 'remove');
+    click('undo');
+    await f.step(8);
+    await beginHunt();
+    const reads = f.hitReads;
+    await tap(0.7, 0.25);
+    f.distance = 2.1;
+    await f.step(8);
+    await tap(0.66, 0.5);
+    check(g.ready && !g.w.status(5), 'outside collection range');
+    f.distance = 1.2;
+    await f.step(8);
+    f.depth = 'near';
+    await tap(0.78, 0.5);
+    check(!g.w.status(5) && !(await f.read()).sum, 'hidden chest');
+    f.depth = 'partial';
+    f.edge = 103;
+    await f.step(3);
+    const partial = await f.read();
+    check(!partial.left && partial.right > 0, 'exposed edge');
+    await tap(0.77, 0.5);
+    check(!g.w.status(5), 'occluded part');
+    // At this edge a pixel just two columns to the left is still hidden.
+    await tap(0.807, 0.5);
+    check(!g.w.status(5), 'adjacent blocked pixel');
+    await tap(0.815, 0.5, 45);
+    check(g.w.item(2, 5) && g.w.status(5) === 1, 'visible sliver');
+    trace.push({ partial });
+    f.depth = 'far';
+    await f.step(67);
+    await tap(0.84, 0.5);
+    check(g.w.status(5) === 1, 'repeat');
+    f.viewport = { x: 48, y: 4, width: 256, height: 208 };
+    f.offset = 0.03;
+    await f.step(3);
+    f.depth = 'partial';
+    f.edge = 42;
+    await tap(0.21, 0.5);
+    check(g.w.status(5) === 1, 'reprojected foreground');
+    f.depth = 'far';
+    await f.step(3);
+    const pick = g.renderer.pick.bind(g.renderer);
+    g.renderer.pick = async (...args) => {
+      const evidence = pick(...args);
+      f.focus = [0.045, 0, 0];
+      await f.step(2);
+      return evidence;
+    };
+    await tap(0.21, 0.5);
+    g.renderer.pick = pick;
+    check(g.w.item(0, 5) && !g.w.item(1, 5) && g.w.status(5) === 2, 'moved after tap');
+    f.focus = [0, 0, 0];
+    await f.step(67);
+    await tap(0.5, 0.5);
+    await f.step(67);
+    check(g.phase === 'done' && f.hitReads === reads, 'hunt without hit tests');
+    await f.session.end();
+
+    Object.assign(f, {
+      noTransient: true,
+      transientOnly: false,
+      ungranted: true,
+      noHit: false,
+      offset: 0,
+      focus: [0, 0.74, 0],
+      depth: 'floor',
+      distance: 1.6,
+      viewShift: -0.06,
+    });
+    await rotatePhone();
+    await settle();
+    await start(1);
+    const request = f.session.requestHitTestSource.bind(f.session);
+    let resolve;
+    f.session.requestHitTestSource = (options) =>
+      new Promise((done) => {
+        resolve = () => done(request(options));
+      });
+    await tap(0.78, 0.6);
+    await f.step(8);
+    resolve();
+    await f.step(2);
+    check(!g.count && !g.pending && f.sources === f.cancels, 'late source leaked');
+    f.session.requestHitTestSource = request;
+    f.wall = true;
+    await surface([0.45, 0.74, 0.2]);
+    await f.step(9);
+    check(!g.count && !g.pending, 'wall');
+    f.wall = false;
+    f.noHit = true;
+    await surface([0.45, 0.74, 0.2]);
+    f.noHit = false;
+    await f.step();
+    check(g.count === 1 && Math.abs(item(0)[2] - 0.2) < 0.001, 'late local hit');
+    trace.push({ table: item(0) });
+    check(Math.abs(item(0)[1] - 0.74) < 0.001, 'table height');
+    await beginHunt();
+    await tap(0.82, 0.5);
+    check(g.w.status(5) === 1, 'no depth direct collection');
+    await f.session.end();
+    check(f.sources === f.cancels, 'leaked sources');
+    return trace;
+  });
+}

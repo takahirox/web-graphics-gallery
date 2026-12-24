@@ -4,7 +4,9 @@ import { chromium } from 'playwright';
 import { launchOptions } from './browser-config.js';
 import { preview } from '../scripts/preview.js';
 import { installXR, exerciseXR } from './treasure-xr.js';
+import { directTouch } from './treasure-touch.js';
 import { motion } from './treasure-motion.js';
+import { camera, project } from '../experiments/hidden-treasure/site/camera.js';
 import { Budget } from '../experiments/hidden-treasure/site/gpu.js';
 const budget = new Budget();
 for (let i = 0; i < 15; i++) budget.sample(38);
@@ -24,11 +26,12 @@ const results = {
   flags: launchOptions.args,
 };
 const errors = [];
-async function tab() {
+async function tab(deviceScaleFactor = 1) {
   const p = await browser.newPage({
     viewport: { width: 390, height: 800 },
     isMobile: true,
     hasTouch: true,
+    deviceScaleFactor,
   });
   p.on('console', (m) => {
     if (m.type() === 'error') {
@@ -113,39 +116,49 @@ async function play(landscape = false) {
   };
   await shot('portrait');
   await tap('preview');
-  await p.waitForFunction(() => !!g.target);
-  // Keep the validated ring on screen past the XR freshness window.
-  // The next draw validates the tap and can itself be slow on SwiftShader.
-  await p.evaluate(() => {
-    const draw = g.renderer.draw;
-    g.renderer.draw = async function (args) {
-      const result = await draw.call(this, args);
-      if (!window.resumePreview) {
-        await new Promise((resolve) => (window.resumePreview = resolve));
-      } else {
-        this.draw = draw;
-        await new Promise((resolve) => setTimeout(resolve, 270));
-      }
-      return result;
-    };
-  });
-  await p.waitForFunction(() => window.resumePreview && performance.now() - g.target.seen > 250);
-  await tap();
-  assert.ok(await p.evaluate(() => !!g.pending), 'enabled preview tap was dropped');
-  await p.evaluate(() => window.resumePreview());
-  await p.waitForFunction(() => g.count === 1);
+  await p.waitForFunction(() => g.screen && !g.covered);
+  assert.ok(await p.isHidden('#action'));
+  assert.equal(await p.locator('#aim').count(), 0);
+  const { width, height } = p.viewportSize();
+  const point = async ([x, y, z], seek = false) => {
+    const cam = camera(
+      { az: 0, el: 0.43, r: 0.88, target: [0.08, seek ? 0.075 : 0, 0] },
+      width,
+      height,
+    );
+    const [u, v] = project(cam, [x, y, z]);
+    await p.touchscreen.tap(Math.round(width * u), Math.round(height * v));
+  };
+  const first = [-0.14, 0, -0.16],
+    second = [0.3, 0, 0.02];
+  const placed = async (index, expected) => {
+    await p.waitForFunction(
+      ([i, x]) => g.count > i && Math.abs(g.w.item(i, 0) - x) < 0.01,
+      [index, expected[0]],
+      { timeout: 5000 },
+    );
+    const actual = await p.evaluate((i) => [0, 1, 2].map((j) => g.w.item(i, j)), index);
+    actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < 0.01));
+    await p.waitForFunction(() => g.screen);
+    return actual;
+  };
+  await point(first);
+  const left = await placed(0, first);
   await shot('placing');
   await tap('move');
-  await move(270);
-  await tap();
-  await p.waitForFunction(() => !g.moving && g.w.item(0, 0) > 0.39);
+  await p.waitForFunction(() => g.screen);
+  await point([0.245, 0, -0.18]);
+  await placed(0, [0.245, 0, -0.18]);
   await tap('undo');
   await tap('remove');
   await p.waitForFunction(() => g.count === 0);
   await tap('undo');
-  await move(40);
-  await tap();
-  await p.waitForFunction(() => g.count === 2);
+  await p.waitForFunction(() => g.screen);
+  await point(second);
+  const right = await placed(1, second);
+  results[landscape ? 'landscape' : 'portrait'] = { left, right };
+  await point([first[0], 0.075, first[2]]);
+  await p.waitForFunction(() => g.index === 0);
   await tap('cycle');
   // Leave a real hiding draw on the canvas while its readback blocks the
   // preview loop. Move the chest away from the center of the handoff dialog.
@@ -192,36 +205,34 @@ async function play(landscape = false) {
   assert.equal(await p.evaluate(() => g.objects().length), 0);
   await tap();
   await stage('seek');
-  await p.waitForFunction(() => g.id === 1);
+  await p.waitForFunction(() => g.screen && !g.covered);
   assert.ok(await p.isHidden('#edits'));
-  await tap('left');
-  await tap('left');
-  await tap('left');
-  await p.waitForFunction(() => !g.id);
-  await shot('behind');
-  await tap('right');
-  await tap('right');
-  await tap('right');
-  await p.waitForFunction(() => g.id === 1);
-  await tap();
+  assert.ok(await p.isHidden('#action'));
+  await point([0.08, 0.075, 0], true);
+  await p.waitForFunction(() => !g.pending && !g.touch);
+  assert.equal(await p.evaluate(() => g.w.status(5)), 0);
+  await shot('hunt');
+  await point([first[0], 0.075, first[2]], true);
   await stage('open');
   await p.waitForFunction(() => g.w.status(9) > 700);
   await shot('discovery');
   await stage('seek');
   assert.equal(await p.evaluate(() => g.w.status(5)), 1);
-  await move(310);
-  await p.waitForFunction(() => g.id === g.w.item(1, 4));
-  await tap();
+  await p.waitForFunction(() => g.screen);
+  assert.equal(await p.evaluate(() => g.w.item(0, 5)), 1);
+  await point([second[0], 0.075, second[2]], true);
   await stage('done');
   await shot('complete');
   await tap();
   await stage('hide');
   assert.equal(await p.evaluate(() => g.count), 0);
   await p.keyboard.press('ArrowRight');
-  await p.waitForFunction(() => g.target?.p[0] > 0.16);
-  await p.focus('#action');
+  await p.waitForFunction(() => !g.covered && g.screen?.camera.eye[0] > 0.16);
+  await p.focus('canvas');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => g.count === 1);
+  await move(130);
+  assert.equal(await p.evaluate(() => g.count), 1);
   for (const [width, height] of [
     [320, 640],
     [360, 740],
@@ -336,6 +347,13 @@ try {
   await measure();
   await play();
   await play(true);
+  const touch = await tab(2.5);
+  await touch.addInitScript(installXR);
+  await touch.goto(route);
+  await touch.waitForSelector('#ar:enabled');
+  results.touch = await directTouch(touch);
+  console.log(results.touch);
+  await touch.close();
   const aim = await tab();
   await aim.addInitScript(installXR);
   await aim.goto(route);

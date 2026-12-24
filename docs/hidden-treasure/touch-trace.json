@@ -1,0 +1,196 @@
+{
+  "browser": "160.0.8195.19",
+  "platform": "darwin",
+  "flags": [
+    "--enable-unsafe-webgpu",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader"
+  ],
+  "touch": [
+    {
+      "x": 68,
+      "y": 400,
+      "phase": "hide",
+      "count": 1,
+      "found": 0,
+      "ms": 20
+    },
+    {
+      "x": 179,
+      "y": 400,
+      "phase": "hide",
+      "count": 2,
+      "found": 0,
+      "ms": 120
+    },
+    {
+      "x": 290,
+      "y": 400,
+      "phase": "hide",
+      "count": 3,
+      "found": 0,
+      "ms": 180
+    },
+    {
+      "poses": [
+        [
+          -0.41999998688697815,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0.41999998688697815,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "x": 62,
+      "y": 364,
+      "phase": "hide",
+      "count": 3,
+      "found": 0,
+      "ms": 109
+    },
+    {
+      "x": 90,
+      "y": 288,
+      "phase": "hide",
+      "count": 3,
+      "found": 0,
+      "ms": 191
+    },
+    {
+      "x": 273,
+      "y": 200,
+      "phase": "seek",
+      "count": 3,
+      "found": 0,
+      "ms": 109
+    },
+    {
+      "x": 257,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 0,
+      "ms": 107
+    },
+    {
+      "x": 304,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 0,
+      "ms": 68
+    },
+    {
+      "x": 300,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 0,
+      "ms": 27
+    },
+    {
+      "x": 315,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 0,
+      "ms": 37
+    },
+    {
+      "x": 318,
+      "y": 400,
+      "phase": "open",
+      "count": 3,
+      "found": 1,
+      "ms": 184
+    },
+    {
+      "partial": {
+        "left": 0,
+        "right": 389,
+        "sum": 41791
+      }
+    },
+    {
+      "x": 328,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 1,
+      "ms": 80
+    },
+    {
+      "x": 82,
+      "y": 400,
+      "phase": "seek",
+      "count": 3,
+      "found": 1,
+      "ms": 17
+    },
+    {
+      "x": 82,
+      "y": 400,
+      "phase": "open",
+      "count": 3,
+      "found": 2,
+      "ms": 41
+    },
+    {
+      "x": 195,
+      "y": 400,
+      "phase": "open",
+      "count": 3,
+      "found": 3,
+      "ms": 22
+    },
+    {
+      "x": 624,
+      "y": 234,
+      "phase": "hide",
+      "count": 0,
+      "found": 0,
+      "ms": 8
+    },
+    {
+      "x": 624,
+      "y": 234,
+      "phase": "hide",
+      "count": 0,
+      "found": 0,
+      "ms": 4
+    },
+    {
+      "x": 624,
+      "y": 234,
+      "phase": "hide",
+      "count": 0,
+      "found": 0,
+      "ms": 8
+    },
+    {
+      "table": [
+        0.44999998807907104,
+        0.7400000095367432,
+        0.20000000298023224
+      ]
+    },
+    {
+      "x": 656,
+      "y": 195,
+      "phase": "open",
+      "count": 1,
+      "found": 1,
+      "ms": 15
+    }
+  ]
+}

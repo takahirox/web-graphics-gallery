@@ -1,3 +1,9 @@
+import { screenRay } from './camera.js';
+
+function pixel({ x, y, width, height }, uv) {
+  if (!uv?.every((v) => v >= 0 && v < 1)) return null;
+  return [x + Math.floor(width * uv[0]), y + Math.floor(height * uv[1])];
+}
 // Per-view submissions order uploads before use. No XR texture or view is cached.
 const attachment = (view) => ({ view, loadOp: 'clear', storeOp: 'store' });
 const matrix = (m) => m?.length === 16 && m.every(Number.isFinite);
@@ -86,7 +92,7 @@ export class Renderer {
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
     this.pool = [];
-    this.reticle = device.createQuerySet({ type: 'occlusion', count: 1 });
+    this.markerQuery = device.createQuerySet({ type: 'occlusion', count: 1 });
     this.resolve = buffer(16, B.QUERY_RESOLVE | B.COPY_SRC);
     if (device.features.has('timestamp-query')) {
       this.query = device.createQuerySet({ type: 'timestamp', count: 2 });
@@ -145,7 +151,7 @@ export class Renderer {
         fragment: {
           module,
           entryPoint: 'shade',
-          targets: [{ format, blend: patch ? blend : undefined }, { format: 'r32uint' }],
+          targets: [{ format, blend: patch ? blend : undefined }, { format: 'rg32uint' }],
         },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: !patch, depthCompare: 'less' },
       });
@@ -196,7 +202,32 @@ export class Renderer {
     ]);
     return this.sensor.createView();
   }
+  // Only our own ID texture survives the XR callback. Enqueue the copy
+  // synchronously on contact, before another view can overwrite it.
+  async pick({ viewport, camera }, uv) {
+    const origin = pixel(viewport, uv);
+    if (!origin || !this.ids) return null;
+    const d = this.device;
+    const b = d.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    try {
+      const enc = d.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: this.ids, origin }, { buffer: b }, [1, 1]);
+      d.queue.submit([enc.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      const bytes = b.getMappedRange();
+      const id = new Uint32Array(bytes)[0];
+      if (!id) return null;
+      const center = [
+        (origin[0] - viewport.x + 0.5) / viewport.width,
+        (origin[1] - viewport.y + 0.5) / viewport.height,
+      ];
+      return { id, point: screenRay(camera, center).at(new Float32Array(bytes)[1]) };
+    } finally {
+      b.destroy();
+    }
+  }
   draw({
+    pick,
     color,
     z,
     size,
@@ -216,7 +247,6 @@ export class Renderer {
     blank = false,
     placing = false,
     requireClearance = false,
-    probing = false,
     read = true,
     profile = false,
   }) {
@@ -227,7 +257,7 @@ export class Renderer {
       this.clear();
       this.ids = d.createTexture({
         size,
-        format: 'r32uint',
+        format: 'rg32uint',
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
       if (room)
@@ -286,7 +316,6 @@ export class Renderer {
       if (history.time != null && history.time === previousTime) u[150] = 1;
       history.time = time;
     }
-    u[149] = Number(probing);
     u[151] = requireClearance ? 2 : Number(placing);
     u.set(camera.projection);
     u.set(camera.view, 16);
@@ -302,7 +331,7 @@ export class Renderer {
     const marker = hit && !blank;
     if (hit) u.set(hit, 96);
     if (marker) {
-      if (read) passDesc.occlusionQuerySet = this.reticle;
+      if (read) passDesc.occlusionQuerySet = this.markerQuery;
       u.set(hit.slice(0, 3), 140);
     }
     d.queue.writeBuffer(this.uniform, 0, u);
@@ -363,42 +392,31 @@ export class Renderer {
       d.queue.submit([enc.finish()]);
       return Promise.resolve({ healthy: true, supported: !!marker });
     }
-    // Copy only a small center aperture. IDs are written by the winning fragment.
     const b =
       this.pool.pop() ??
-      d.createBuffer({ size: 1536, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    if (!placing)
-      enc.copyTextureToBuffer(
-        { texture: this.ids, origin: [x + Math.floor(vw / 2) - 2, y + Math.floor(vh / 2) - 2] },
-        { buffer: b, bytesPerRow: 256 },
-        [5, 5],
-      );
-    enc.copyBufferToBuffer(this.health, 0, b, 1280, 8);
-    // The footprint probes alone cannot prove that the thin ring survived
-    // rasterization, sensor clipping and the virtual depth test.
+      d.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const origin = pixel(viewport, pick);
+    if (origin) enc.copyTextureToBuffer({ texture: this.ids, origin }, { buffer: b }, [1, 1]);
+    enc.copyBufferToBuffer(this.health, 0, b, 8, 8);
     if (marker) {
-      enc.resolveQuerySet(this.reticle, 0, 1, this.resolve, 0);
-      enc.copyBufferToBuffer(this.resolve, 0, b, 1288, 8);
+      enc.resolveQuerySet(this.markerQuery, 0, 1, this.resolve, 0);
+      enc.copyBufferToBuffer(this.resolve, 0, b, 16, 8);
     }
     if (timed) {
       enc.resolveQuerySet(this.query, 0, 2, this.resolve, 0);
-      enc.copyBufferToBuffer(this.resolve, 0, b, 1296, 16);
+      enc.copyBufferToBuffer(this.resolve, 0, b, 24, 16);
     }
     d.queue.submit([enc.finish()]);
     return b.mapAsync(GPUMapMode.READ).then(() => {
       const bytes = b.getMappedRange(),
         a = new Uint32Array(bytes);
-      let id = placing ? 0 : a[130];
-      for (let row = 0; row < 5; row++)
-        for (let col = 0; col < 5; col++) if (a[row * 64 + col] !== id) id = 0;
-      const times = new BigUint64Array(bytes, 1296, 2);
+      const times = new BigUint64Array(bytes, 24, 2);
       const result = {
-        id,
-        healthy: !!(a[320] & 1),
-        pickingCovered: !!(a[320] & 2),
-        veto: a[321] === 2,
-        clearCenter: a[321] === 3,
-        supported: (a[321] === 1 || a[321] === 3) && new BigUint64Array(bytes, 1288, 1)[0] !== 0n,
+        id: origin ? a[0] : 0,
+        healthy: !!(a[2] & 1),
+        veto: a[3] === 2,
+        clearCenter: a[3] === 3,
+        supported: (a[3] === 1 || a[3] === 3) && new BigUint64Array(bytes, 16, 1)[0] !== 0n,
         gpu: timed ? Number(times[1] - times[0]) / 1e6 : null,
       };
       b.unmap();

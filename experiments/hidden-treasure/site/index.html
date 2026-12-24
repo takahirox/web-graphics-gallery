@@ -7,7 +7,7 @@
   <link rel="icon" href="data:," />
   <canvas
     tabindex="0"
-    aria-label="Simulated parlor. Drag or use arrow keys to move the view."
+    aria-label="Simulated parlor. Drag or use arrow keys to move the view. Tap or press Enter at view center to place, select or collect."
   ></canvas>
   <main>
     <header>
@@ -38,8 +38,8 @@
       <output id="error">Preparing WebGPU…</output>
     </section>
     <section id="play" hidden>
+      <span id="miss" hidden aria-hidden="true">×</span>
       <strong id="progress"></strong>
-      <div id="aim" hidden></div>
       <article id="message" hidden>
         <h2></h2>
         <p></p>
