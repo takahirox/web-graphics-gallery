@@ -14,27 +14,29 @@ The current round lives in memory in this tab.
    your surroundings and stay away from stairs and hazards. No running,
    climbing or reaching under furniture. Looking around a corner is enough.
 2. Choose 1–5 treasures and tap **Start AR**. Allow the browser's XR prompt.
-   The seeker looks away. Aim the phone at a clear floor or stable tabletop
-   with room for a 23 cm chest. Tap **Place** when the mint ring appears.
-   If it stays unavailable, move a little closer or try a better lit patch.
+   The seeker looks away. Tap a clear floor or stable tabletop where you
+   want the 23 cm chest to sit. If the surface cannot be confirmed, try
+   a better lit patch. A mint ring may briefly mark the touched spot.
 3. Keep chests at least 32 cm apart and within 6 m horizontally of where
-   tracking started. Check the fit from the side. Cycle the numbered button
-   to select a chest, then **Move** and **Place again**, or **Remove**.
-   **Undo** reverses the last edit.
+   tracking started. Check the fit from the side. Tap a chest to select
+   it, or cycle the numbered button. Choose **Move** and tap a clear new
+   spot, or choose **Remove**. **Undo** reverses the last edit.
 4. Tap **Finish hiding** before moving to a neutral spot. The screen hides
    all placements. Keep the camera uncovered and hand over the same phone.
    The seeker taps **Start hunt** when ready. No return to an exact position
    is needed. The session, local space and live anchors stay in use.
-5. Look around the furniture. Center a visible coffer from within 1.85 m
-   and tap **Collect** when the dot lights up. The lid opens, a gem rises and
+5. Look around the furniture. From within 1.85 m, tap any visible part
+   of a chest. Stay clear of obstacles. The lid opens, a gem rises and
    the phone may vibrate. Each chest scores once. The clock counts active
    search time and stops for reveals and interruptions. **Swap & replay**
    clears the old round and lets the seeker hide next.
 
 **Play preview** is a separate WebGPU simulation. It opens directly in Hide and
-returns to a neutral view at handoff. Drag the room or use the arrow keys to pan the aim point.
-Use the curved arrows to orbit and +/− to change distance. Tab to controls
-and press Enter or Space to activate them. The sofa participates in virtual
+returns to a neutral view at handoff. Tap the simulated floor to place
+or move, and tap a chest to select or collect. Drag or use arrow keys
+to pan. Use the curved arrows to orbit and +/− to change distance.
+Tab to the canvas and press Enter or Space to act at the view center.
+The sofa participates in virtual
 depth testing. There is no sensor input in preview.
 
 ## Compatibility and interruption handling
@@ -74,15 +76,31 @@ viewer pose defines home automatically on each round. The 6 m radius
 allows a few steps plus a full placement ray while keeping play indoors
 in one area. It is no substitute for checking real surroundings.
 
-* [The XR driver](site/xr.js) requests plane and point
-  [hit tests](https://immersive-web.github.io/hit-test/) with a default
-  plane-only retry for runtimes rejecting the combination. It ranks valid
-  rigid, tracked poses by distance, upward normal and continuity after
-  checking spacing and room limits. Results over 10 cm behind the nearest
-  reliable intersection are excluded, including retained hits behind
-  a surface too steep for placement.
-  There is no guessed distance, synthesized plane or plane detection
-  requirement. Depth alone cannot establish a stable world pose.
+* The [DOM overlay](https://immersive-web.github.io/dom-overlays/#beforexrselect-event)
+  delivers pointer events independently of XR input. Only a single primary
+  pointer ending on the free view within 9 CSS pixels and 500 ms can commit.
+  Controls suppress XR selection. A drag, second finger, cancellation,
+  lost capture or resize cancels the gesture. The [input handler](site/main.js)
+  normalizes coordinates against the entire canvas or overlay. Insets move
+  controls, never the ray. Texture coordinates use the actual subimage
+  viewport, including its offset. The phone uses its unpaired view.
+* The [XR driver](site/xr.js) pre-registers a
+  [generic-touchscreen subscription](https://developer.mozilla.org/en-US/docs/Web/API/XRSession/requestHitTestSourceForTransientInput)
+  while hiding. Match a [screen input](https://www.w3.org/TR/webxr/#transient-input)
+  by start time, origin and direction, then use source identity to snapshot
+  transient poses during the event or animation frame. An XR select supplies
+  evidence for the pointer gesture. It cannot commit a second action.
+  Availability varies. In parallel, request a [local-space hit test](https://immersive-web.github.io/hit-test/)
+  through the original touch using the frozen eye and inverse screen
+  projection. This covers unsupported transient subscriptions and contacts
+  that end between animation frames. Cancel late sources and release the
+  subscription at handoff. Hunting needs no physical hit results.
+* Request planes and points with a plane-only retry. Ignore hits more
+  than 5.5 cm off the requested ray. Rank rigid, tracked results by range,
+  upward normal and continuity after checking spacing and room limits.
+  Exclude results over 10 cm behind the nearest reliable intersection,
+  including a surface too steep for placement. The preview alone intersects
+  the ray with a simulated floor and checks for the sofa.
 * Acquire at 0.20–3.60 m with normal Y ≥ 0.94 (about 20° from up). Retain
   the same surface down to 0.90 and out to 0.16–3.90 m within 18 cm of
   the prior hit and 8.5 cm vertically. This accommodates oblique views,
@@ -96,33 +114,23 @@ in one area. It is no substitute for checking real surroundings.
   within 14 cm and about 9° of the camera observation. Rejected hits more
   than 10 cm behind that pose leave this grace period intact. A clear
   blocker, viewer loss or reference change cancels it immediately.
-* An AR tap freezes the displayed pose (maximum age 220 ms on the browser
-  clock). A subsequent XR submission validates that location and requests
-  an [anchor](https://immersive-web.github.io/anchors/) there during the
-  live callback. Allow up to roughly one chest width (22 cm) of aim motion,
-  8.5 cm of vertical change, 18 cm and 15° of camera motion. Expire after
-  300 ms from observation in XR time or 250 ms from tap in browser time.
-  Pitching down can shorten the hit distance by more than 10 cm. In that
-  case, both the nearest and highest-ranked hits must support placement
-  within 10 cm of where the new ray crosses the tapped surface height.
-  This allows noisy floor estimates while keeping a nearer wall's veto.
-  Missing or empty depth cannot override an outstanding obstruction
-  check. During startup, a stalled probe ages out after the same 200 ms
-  grace period as a lost hit. In preview the room is static, so slow
-  rendering does not expire a tap. The next draw still checks motion,
-  clearance and ring visibility. Hiding skips the collection aperture
-  copy. An unobstructed no-depth view with no chests needs no continuous
-  readback.
-* Optional depth negotiation runs during hiding. A usable frame needs
-  coverage in at least six of 25 distributed probes and across the full
-  5×5 picking aperture in every view. A hole at the aperture edge can
-  prevent collection, so it delays negotiation without blocking a valid
-  placement hit. Latch the result by three seconds of tracked time or
-  **Finish hiding**, whichever comes first. If no usable frame arrives,
-  continue without depth. The decision persists through replay. Once
-  enabled, a missing sensor frame hides chests and allows up to 200 ms
-  on a recently supported spot. Losing whole-view coverage during the
-  hunt pauses play. Local gaps affect only the relevant fragments.
+* An AR tap requires a displayed frame at most 220 ms old. Freeze the
+  filtered support pose at release or take the first valid hit within
+  220 ms of XR time. Request an anchor during a live XR callback. A later
+  frame can reject a position change over 22 cm, height change over
+  8.5 cm, or camera movement over 18 cm or 15°. The tapped pose expires
+  after 300 ms in XR time. Commit within 250 ms of release in browser
+  time. An outstanding obstruction check takes priority over a depth gap.
+  During startup a stalled probe ages out after 200 ms. The simulated
+  preview has no sensor expiry.
+* Optional depth negotiation uses at least six of 25 distributed probes
+  per view. A gap near screen center does not disable occlusion elsewhere.
+  Latch the result by three seconds of tracked time or **Finish hiding**,
+  whichever comes first. If no usable frame arrives, continue without
+  depth. The decision persists through replay. Once enabled, a missing
+  frame hides chests and allows up to 200 ms on a recently supported spot.
+  Losing whole-view coverage during the hunt pauses play. Local gaps
+  affect only the relevant fragments.
 * For placement, nine footprint probes use valid depth as evidence.
   Reject a center or three probes more than 10 cm closer than expected,
   including reprojected blockers. Six probes more than 30 cm farther
@@ -137,7 +145,7 @@ in one area. It is no substitute for checking real surroundings.
   survive lost hits and chest edits while tracking stays valid. Treasure,
   shadow and collection visibility retain the stricter per-pixel checks below.
 * Append `?treasureDebug` to the route for console-only rejection reasons,
-  ready time, consecutive aim displacement, Place transitions, tap latency
+  first support time, consecutive hit displacement, placement latency
   and dropped inputs. Timings are milliseconds, displacement is millimeters.
   The game sends no logs or coordinates over the network.
 
@@ -212,13 +220,17 @@ sensor and viewer depth limits with their projection transforms. These can
 only veto a reveal. Tracking interruptions and reference changes invalidate
 the history. The placement ring uses current support evidence.
 
-A concurrent integer attachment stores the ID of the nearest surviving
-collectible fragment. Read a 5×5 aperture at the viewport center. All
-pixels and views must agree over two checks and again after the tap.
-When the first post-tap read and its predecessors have returned, close
-the validation window at the latest submitted frame. Wait for every read
-in that window to agree before counting that time or collecting. A blocker
-in the window cancels the tap. Later submissions cannot prolong the wait.
+The renderer writes the ID and view depth of the nearest surviving chest
+fragment into an app-owned RG32Uint attachment alongside the color pass.
+On pointer down, copy exactly one texel (8 bytes) before another draw can
+replace it. Background and hidden pixels have ID zero. A visible chest
+consumes a hiding tap, taking priority over the surface behind it.
+For a hunt, reconstruct the touched world point at the pixel center
+and reproject it into the same eye on subsequent frames. Confirm the
+original ID at that location using the current depth-tested rendering.
+The first completed confirmation fixes the batch of overlapping frames
+to check. Later submissions cannot extend the wait. A blocker, changed
+ID, tracking loss, role change or expired tap cancels collection.
 Unhealthy depth or more than 250 ms of outstanding frame time pauses play.
 The GPU retains a failed depth check across submissions so even a valid
 frame stays blank while the failure is in flight. Once the game pauses,

@@ -34,6 +34,7 @@ function update() {
   root.classList.toggle('covered', !!g.covered);
   canvas.hidden = ar;
   show('mode', !ar, 'Preview · simulated');
+  root.classList.toggle('playing', ar && (hide || seek));
   if (home) {
     $('ar').disabled = !g.ar || g.lost;
     $('preview').disabled = !!g.lost;
@@ -55,10 +56,9 @@ function update() {
         : 'Found · ' + w.status(5) + ' / ' + goal,
   );
   show('tools', !ar && (hide || seek));
-  show('aim', (hide && g.aiming) || seek);
-  $('aim').classList.toggle('lit', !!(seek ? g.id : g.target));
-
+  if (!hide) $('miss').hidden = true;
   show('cycle', count > 1, '#' + (g.index + 1));
+  $('cycle').ariaLabel = 'Selected chest ' + (g.index + 1) + ', select next';
   $('undo').disabled = !w.status(7);
   show('undo', hide && !g.moving && !!w.status(7));
   $('edits').hidden = !hide || g.moving || (!count && !w.status(7));
@@ -70,23 +70,18 @@ function update() {
   let label = '',
     tip = '',
     title = '',
-    copy = '',
-    enabled = true;
+    copy = '';
   if (!ready) {
     tip = unmapped
       ? 'Room position lost. Face a familiar area and retry, or start a new round.'
       : 'Face a well-lit, textured area.';
   } else if (hide) {
-    label = g.moving ? 'Place again' : g.aiming ? 'Place #' + (count + 1) : 'Finish hiding';
-    enabled = !g.aiming || !!g.target;
-    if (g.pending) label = 'Placing…';
-    if (!ar) tip = 'Drag or use arrows to move · ↶ ↷ to orbit';
-    else if (g.aiming && !g.target) tip = 'Aim at a clear floor or tabletop.';
-    else if (!count && g.xr.depthMode === 'off') tip = 'No depth · Furniture won’t hide chests.';
-    if (g.aiming && enabled !== g.enabled) {
-      g.metric('Place enabled', enabled);
-      g.enabled = enabled;
-    }
+    if (!g.aiming) label = 'Finish hiding';
+    if (g.pending) tip = 'Checking surface…';
+    else if (g.moving) tip = 'Tap a clear spot to move #' + (g.index + 1);
+    else if (!g.aiming) tip = 'Tap a chest to edit';
+    else if (!ar) tip = 'Tap the floor · Drag to explore';
+    else tip = 'Tap a floor or table' + (g.xr.depthMode === 'off' ? ' · No depth' : '');
   } else if (pass) {
     title = 'Pass the phone';
     copy = ar
@@ -95,9 +90,7 @@ function update() {
       : 'Seeker, take the phone and start when ready.';
     label = 'Start hunt';
   } else if (seek) {
-    label = 'Collect';
-    enabled = !!g.id;
-    tip = ar ? 'Center a nearby chest.' : 'Drag to explore · Center a nearby chest.';
+    tip = 'Tap a visible chest within 1.85 m';
   } else if (done) {
     title = 'All found';
     copy =
@@ -114,7 +107,7 @@ function update() {
     $('message').querySelector('p').textContent = copy;
   }
   show('action', !!label, label);
-  $('action').disabled = !enabled || !!g.pending?.id;
+  $('action').disabled = !!g.pending;
 }
 function resetView() {
   view = { az: 0, el: 0.43, r: 0.88, target: [0.08, 0, 0] };
@@ -129,7 +122,9 @@ function shift(dx, dz) {
 }
 function controls() {
   const g = app;
-  root.addEventListener('beforexrselect', (e) => e.preventDefault());
+  root.addEventListener('beforexrselect', (e) => {
+    if (e.target !== root || !root.classList.contains('playing') || g.covered) e.preventDefault();
+  });
   on('ar', () => {
     $('ar').disabled = $('preview').disabled = true;
     g.goal = +$('count').value;
@@ -153,20 +148,84 @@ function controls() {
   on('right', () => (view.az += 0.24));
   on('closer', () => (view.r = Math.max(0.38, view.r - 0.18)));
   on('away', () => (view.r = Math.min(2.2, view.r + 0.18)));
+  const pointers = new Set();
   let drag;
-  canvas.onpointerdown = (e) => {
-    drag = e;
-    canvas.setPointerCapture(e.pointerId);
-  };
-  canvas.onlostpointercapture = () => (drag = null);
-  canvas.onpointermove = (e) => {
-    if (!drag || g.mode !== 'preview' || !['hide', 'seek'].includes(g.phase)) return;
-    const k = (1.25 * view.r) / innerHeight;
-    shift((drag.clientX - e.clientX) * k, (drag.clientY - e.clientY) * k * 1.7);
-    drag = e;
-  };
+  const free = (el) => el === (g.mode === 'ar' ? root : canvas);
+  function cancel() {
+    if (drag?.touch && drag.touch === g.touch) g.cancelTouch();
+    drag = null;
+  }
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      pointers.add(e.pointerId);
+      if (pointers.size !== 1 || !e.isPrimary || e.button !== 0) return cancel();
+      if (!free(e.target) || g.mode === 'home') return;
+      const box = e.target.getBoundingClientRect();
+      const uv = [(e.clientX - box.x) / box.width, (e.clientY - box.y) / box.height];
+      const touch = g.beginTouch(uv);
+      if (!touch) return;
+      drag = { start: e, last: e, touch };
+      if (e.isTrusted) e.target.setPointerCapture(e.pointerId);
+    },
+    true,
+  );
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || drag.start.pointerId !== e.pointerId) return;
+    const { start, last } = drag;
+    if (!drag.moved && Math.hypot(start.clientX - e.clientX, start.clientY - e.clientY) <= 9)
+      return;
+    if (drag.touch === g.touch) g.cancelTouch();
+    drag.moved = true;
+    if (g.mode === 'preview') {
+      const k = (1.25 * view.r) / innerHeight;
+      shift((last.clientX - e.clientX) * k, (last.clientY - e.clientY) * k * 1.7);
+    }
+    drag.last = e;
+  });
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      pointers.delete(e.pointerId);
+      if (!drag || drag.start.pointerId !== e.pointerId) return;
+      const { start, moved, touch } = drag;
+      if (
+        moved ||
+        Math.hypot(start.clientX - e.clientX, start.clientY - e.clientY) > 9 ||
+        e.timeStamp - start.timeStamp > 500 ||
+        !free(document.elementFromPoint(e.clientX, e.clientY))
+      )
+        return cancel();
+      drag = null;
+      g.releaseTouch(touch);
+    },
+    true,
+  );
+  window.addEventListener(
+    'pointercancel',
+    (e) => {
+      pointers.delete(e.pointerId);
+      cancel();
+    },
+    true,
+  );
+  window.addEventListener('lostpointercapture', cancel);
+  function interruptInput() {
+    cancel();
+    if (g.pending || g.touch) g.invalidate({ keepObstructions: true });
+    g.screen = null;
+  }
+  window.addEventListener('blur', () => {
+    pointers.clear();
+    interruptInput();
+  });
   window.addEventListener('keydown', (e) => {
     if (g.mode !== 'preview' || !['hide', 'seek'].includes(g.phase)) return;
+    if (e.target === canvas && ['Enter', ' '].includes(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) g.releaseTouch(g.beginTouch([0.5, 0.5]));
+      return;
+    }
     const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[
       e.key
     ];
@@ -175,7 +234,10 @@ function controls() {
       shift(dir[0] * 0.1, dir[1] * 0.1);
     }
   });
-  window.addEventListener('resize', () => (dirty = true));
+  window.addEventListener('resize', () => {
+    dirty = true;
+    interruptInput();
+  });
 }
 export function parlor(orbit, objects, rays = 8, profile = false) {
   const size = [canvas.width, canvas.height];
@@ -235,9 +297,19 @@ async function loop(time) {
       while (r < 2.2 && inSofa(camera({ ...view, r, target }, canvas.width, canvas.height).eye))
         r += 0.12;
       const v = parlor({ ...view, r, target });
-      const [x, , z] = target;
-      const blocked = (x < 0.063 && z > 0.055 && z < 1.15) || sofaBetween(v.camera.eye, target);
-      const hit = g.aiming && !blocked ? { p: target, yaw: view.az, anchorYaw: view.az } : null;
+      let hit;
+      if (g.aiming && g.touch) {
+        const { ray } = g.touch;
+        const p = ray.at(-ray.eye[1] / ray.dir[1]);
+        const [x, , z] = p;
+        if (
+          ray.dir[1] < 0 &&
+          Math.max(Math.abs(x), Math.abs(z)) < 1.6 &&
+          !(x < 0.063 && z > 0.055 && z < 1.15) &&
+          !sofaBetween(ray.eye, p)
+        )
+          hit = { p, yaw: Math.atan2(ray.eye[0] - x, ray.eye[2] - z) };
+      }
       await g.render({
         views: [v],
         eye: v.camera.eye,
@@ -265,6 +337,13 @@ async function init() {
   const renderer = new Renderer(device, w, code);
   app = new Game(w, renderer, update);
   Object.assign(app, { info, ar, resetView });
+  app.markMiss = ([u, v]) => {
+    const miss = $('miss');
+    miss.hidden = false;
+    miss.style.left = 100 * u + '%';
+    miss.style.top = 100 * v + '%';
+    miss.animate([{ opacity: 1 }, { opacity: 0 }], 600);
+  };
   device.lost.then(() => {
     app.lost = true;
     app.xr.stop('Graphics device lost. Reload to start a new round.');

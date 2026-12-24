@@ -1,6 +1,6 @@
 struct Object {
   pose: vec4f,
-  state: vec4f, // key, opening seconds (-1 closed), tint, reserved
+  state: vec4f, // key, opening seconds (-1 closed), tint, selected
 }
 struct Mapping {
   projection: mat4x4f,
@@ -18,7 +18,7 @@ struct Frame {
   hit: vec4f, // w = marker radius
   objects: array<Object, 6>,
   reproject: f32,
-  probing: f32,
+  padding: f32,
   hasHistory: f32,
   placing: f32, // 2 requires positive clearance of a known blocker
 }
@@ -163,18 +163,6 @@ fn covered(uv:vec2f) -> bool {
   let sensorUV=clip.xy/clip.w*vec2f(0.5,-0.5)+0.5;
   return all(sensorUV>=vec2f(0)) && all(sensorUV<vec2f(1)) && sensorDepth(sensorUV,f.mapping.alignment,false)>0.;
 }
-// Match the pixel centers of the 5×5 ID copy in gpu.js. Only negotiation
-// needs this test. A local hole does not invalidate a placement hit.
-fn pickingCovered() -> bool {
-  let size=f.viewport.zw;
-  let center=floor(size*0.5)+0.5;
-  for(var y=-2;y<=2;y++){
-    for(var x=-2;x<=2;x++){
-      if !covered((center+vec2f(f32(x),f32(y)))/size) {return false;}
-    }
-  }
-  return true;
-}
 fn footprintPoint(j:i32) -> vec3f {
   return f.hit.xyz+vec3f(f32(j%3-1),0,f32(j/3-1))*f.hit.w*0.78;
 }
@@ -253,11 +241,9 @@ fn inspect(){
     if covered(uv) {n++;}
   }
   // Latch failures across hunt submissions until the CPU pauses play.
-  // Report picking coverage separately from overall view health.
   let usable=u32(n>=6u);
   if f.placing!=0. {
     health[0]=usable;
-    if f.probing!=0. && usable!=0u && pickingCovered() {health[0] |= 2u;}
   }
   else {health[0] &= usable;}
   if f.hit.w<=0. {
@@ -417,7 +403,7 @@ fn surface(s:Surface,n:vec3f,v:vec3f)->vec3f{
   return nl*f.energy.rgb*(diffuse*0.318+distribution*visibility*fresnel)+
          f.energy.w*(diffuse*0.5+spec*(f0+(1.-f0)*pow(1.-nv,5.)));
 }
-struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
+struct Pixel{@location(0) color:vec4f,@location(1) id:vec2u}
 @fragment fn shade(s:Surface)->Pixel{
   let m=s.material;
   if health[0]==0u && m!=11u {discard;}
@@ -434,19 +420,20 @@ struct Pixel{@location(0) color:vec4f,@location(1) id:u32}
     if health[1]==0u || health[1]==2u || r>1. || (r<0.945 && r>0.06){discard;}
     // A thin foreground edge may cover only part of an otherwise usable ring.
     if f.sun.w>0. && supportEvidence(s.world)<0 {discard;}
-    return Pixel(vec4f(0.38,1.,0.85,1.),0u);
+    return Pixel(vec4f(0.38,1.,0.85,1.),vec2u(0));
   }
   if m==10u{
     let a=shadow(s.local,yaw(f.sun.xyz,-o.pose.w),o.state.y);
     if a<0.005{discard;}
-    return Pixel(vec4f(0.,0.,0.,a),0u);
+    return Pixel(vec4f(0.,0.,0.,a),vec2u(0));
   }
   let v=normalize(f.eye.xyz-s.world);
   var n=normalize(s.normal);
   if dot(n,v)<0.{n= -n;}
   var c:vec3f;
   if m>=6u {c=room(s.world,n,m);}else{c=surface(s,n,v);}
+  if m<6u && o.state.w>0. {c+=vec3f(0.03,0.55,0.38)*pow(1.-abs(dot(n,v)),2.);}
   let mapped=clamp((c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14),vec3f(0),vec3f(1));
-  let selectable=m<6u && o.state.y<0. && distance(f.eye.xyz,o.pose.xyz)<=1.85;
-  return Pixel(vec4f(pow(mapped,vec3f(1./2.2)),1.),select(0u,u32(o.state.x),selectable));
+  let selectable=m<6u && o.state.y<0. && (f.placing!=0. || distance(f.eye.xyz,o.pose.xyz)<=1.85);
+  return Pixel(vec4f(pow(mapped,vec3f(1./2.2)),1.),vec2u(select(0u,u32(o.state.x),selectable),bitcast<u32>(1./s.clip.w)));
 }

@@ -6,6 +6,7 @@ export async function motion(page, baseline = false) {
       g = (await import('./main.js')).app;
     const action = document.querySelector('#action');
     const results = [];
+    if (!baseline) f.sweep(g);
     f.noAnchors = f.ungranted = true;
     document.querySelector('#count').value = '1';
     for (const fps of [30, 60]) {
@@ -39,7 +40,7 @@ export async function motion(page, baseline = false) {
         f.noHit = i % 17 === 6;
         f.slope = 0.16 * Math.sin(i * 0.45);
         await step();
-        const available = !action.hidden && !action.disabled;
+        const available = baseline ? !action.hidden && !action.disabled : !!g.target;
         if (enabled !== available) transitions++;
         enabled = available;
         if (enabled) {
@@ -65,7 +66,8 @@ export async function motion(page, baseline = false) {
         f.noHit = false;
         f.focus = [0.52, 0, 0];
         await f.step(5, dt);
-        action.click();
+        if (baseline) action.click();
+        else await g.releaseTouch(g.touch);
         f.noHit = dx === null;
         f.focus = [0.52 + dx, 0, 0];
         await step();
