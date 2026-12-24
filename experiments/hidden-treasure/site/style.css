@@ -200,6 +200,11 @@ nav {
   font-size: 32px;
   opacity: 0;
 }
+/* Let gaps in the overlay reach main, including the header and footer. */
+header,
+#play {
+  pointer-events: none;
+}
 main.playing,
 #mode,
 #tip,

@@ -1,5 +1,81 @@
 // Use real browser pointer events and WebGPU attachments. Only the XR
 // compositor, native input source, physical poses and sensor are fixtures.
+export async function landscapeTouch(page) {
+  const cd = await page.context().newCDPSession(page);
+  await page.exposeFunction('press', () =>
+    cd.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 172, y: 195 }] }),
+  );
+  await page.exposeFunction('release', () =>
+    cd.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+  );
+  await page.exposeFunction('tapAt', (x, y) => page.touchscreen.tap(x, y));
+  return page.evaluate(async () => {
+    const g = (await import('./main.js')).app;
+    const f = fixture;
+    const click = (id) => document.getElementById(id).click();
+    const check = (ok, label) => {
+      if (!ok) throw Error(label + ' / ' + document.body.innerText);
+    };
+    Object.assign(f, {
+      ungranted: true,
+      noTransient: true,
+      distance: 1.2,
+      hitPoint: [-0.42, 0, 0],
+    });
+    document.getElementById('count').value = 2;
+    click('ar');
+    await new Promise(requestAnimationFrame);
+    await f.step(3);
+    // Render a valid marker while the very first contact is still down.
+    await press();
+    await f.step(2);
+    const contact = g.touch;
+    check(g.aim && !contact.released && !g.count, 'held floor contact');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await release();
+    await f.step();
+    const ms = Math.round(performance.now() - contact.released);
+    check(
+      g.count === 1 && ms <= 250 && Math.abs(g.w.item(0, 0) + 0.42) < 0.001,
+      'first placement after ' + ms + ' ms',
+    );
+    await f.step();
+    await f.device.queue.onSubmittedWorkDone();
+    await f.step();
+    check(g.count === 1 && !g.pending && !g.touch, 'single placement');
+    f.hitPoint = [0.42, 0, 0];
+    await tapAt(628, 195);
+    await g.touch.pick;
+    await f.step(2);
+    check(g.count === 2, 'second placement');
+    click('action');
+    await f.step(2);
+    f.noHit = true;
+    f.depth = 'far';
+    click('action');
+    const edges = [];
+    for (const [i, y] of [35, 350].entries()) {
+      // Frame each chest in an empty part of the header or footer.
+      f.focus = [
+        g.w.item(i, 0) + (0.5 * f.distance) / 1.625,
+        (y / innerHeight - 0.5) * f.distance,
+        0,
+      ];
+      await f.step(9);
+      const id = (await g.renderer.pick(g.screen, [200 / innerWidth, y / innerHeight]))?.id;
+      check(id === g.w.item(i, 4), 'visible edge chest at ' + y);
+      await tapAt(200, y);
+      await g.touch?.pick;
+      await f.step(67);
+      const found = g.w.status(5);
+      check(g.w.item(i, 5) && found === i + 1, 'edge collection at ' + y);
+      edges.push({ x: 200, y, id, found });
+    }
+    await f.session.end();
+    return { contactMs: Math.round(contact.released - contact.start), ms, edges };
+  });
+}
+
 export async function directTouch(page) {
   await page.exposeFunction('tapAt', (x, y) => page.touchscreen.tap(x, y));
   await page.exposeFunction('rotatePhone', () => page.setViewportSize({ width: 800, height: 390 }));
@@ -102,12 +178,13 @@ export async function directTouch(page) {
     await nativeOrder();
     const routes = (node) =>
       node.dispatchEvent(new Event('beforexrselect', { bubbles: true, cancelable: true }));
-    check(
-      routes(root) &&
-        !routes(document.getElementById('exit')) &&
-        !routes(document.getElementById('tip')),
-      'overlay routing',
-    );
+    check(routes(root), 'free camera routing');
+    for (const id of ['exit', 'progress', 'tip', 'repair']) {
+      const el = document.getElementById(id);
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const target = document.elementFromPoint(x + width / 2, y + height / 2);
+      check(target === el && !routes(target), 'overlay routing for ' + id);
+    }
     // Reject cancellation, drags, two contacts and a control tap.
     const send = (name, id, x) =>
       root.dispatchEvent(
