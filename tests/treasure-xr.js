@@ -204,6 +204,7 @@ export function installXR() {
     },
     getDepthInformation,
     getHitTestResultsForTransientInput() {
+      if (f.emptyTransient) return [];
       return [
         { inputSource: {}, results: [] },
         { inputSource: f.native, results: frame.getHitTestResults() },
@@ -225,7 +226,7 @@ export function installXR() {
       return hits;
     },
   };
-  f.select = (p, cancelled = false, deferEnd = false) => {
+  f.selectStart = (p) => {
     const { x, y, z } = f.view.transform.position;
     const yaw = Math.atan2(x - p[0], z - p[2]);
     const el = Math.atan2(y - p[1], Math.hypot(x - p[0], z - p[2]));
@@ -237,14 +238,13 @@ export function installXR() {
     const dispatch = (name) =>
       f.session.dispatchEvent(Object.assign(new Event(name), { inputSource, frame }));
     dispatch('selectstart');
-    if (!cancelled) dispatch('select');
-    const end = () => {
+    return (cancelled = false) => {
+      if (!cancelled) dispatch('select');
       dispatch('selectend');
       f.native = null;
     };
-    if (deferEnd) return end;
-    end();
   };
+  f.select = (p, cancelled) => f.selectStart(p)(cancelled);
   f.reset = (origin, known) => {
     const [x, y, z, a] = origin;
     const d = transform([x, y, z], a).inverse.matrix;

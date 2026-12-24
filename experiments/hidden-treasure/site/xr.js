@@ -437,7 +437,7 @@ export class Immersion {
     if (type === 'selectstart') {
       const matrix = safe(() => pose(frame.getPose(source.targetRaySpace, this.space))?.matrix);
       if (!matrix) return;
-      this.input = { source, matrix, start: performance.now() };
+      this.input = { source, matrix, start: performance.now(), localHits: [] };
       this.matchInput(this.game.touch);
     }
     if (this.input?.source !== source) return;
@@ -470,13 +470,24 @@ export class Immersion {
     if (frozen && distance(frozen.eye, current.eye) > 0.18) return { blocked: true };
     this.sampleInput(frame);
     const native = g.touch.native;
-    // Do not let a matching local hit bypass an unfinished or cancelled select.
-    if (native && !native.selected) return { blocked: !!native.ended };
-    const sample = native?.sample ?? g.touch.sample;
     const local = this.localRay?.source;
     const poses = local ? this.poses(safe(() => frame.getHitTestResults(local)) ?? []) : [];
+    const now = performance.now();
+    // Local hits may only exist between selectstart and select. Keep recent
+    // sets together so a background hit cannot erase a nearer wall.
+    if (native) {
+      native.localHits = native.localHits.filter(
+        (hit) => time - hit.time <= 200 && now - hit.seen <= 200,
+      );
+      if (!native.selected) {
+        if (poses.length) native.localHits.push({ poses, time, seen: now });
+        return { blocked: !!native.ended };
+      }
+      for (const held of native.localHits) poses.push(...held.poses);
+    }
     // A newer local foreground hit must also be able to veto a cached result.
-    if (sample && performance.now() - sample.seen <= 200) poses.push(...sample.poses);
+    const sample = native?.sample ?? g.touch.sample;
+    if (sample && now - sample.seen <= 200) poses.push(...sample.poses);
     const { eye } = current;
     const prior = g.aim;
     // Ignore rejected background hits beyond the retained surface's tolerance.
