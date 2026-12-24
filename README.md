@@ -121,12 +121,12 @@ Both write to `evidence/atelier/`.
 ## The Hidden Treasure
 
 [Open the local hunt](http://127.0.0.1:8080/web-graphics-gallery/hidden-treasure/).
-Start AR, aim at a clear floor or tabletop and tap **Place**. Hide one to five
+Start AR and tap a clear floor or tabletop to hide a chest. Hide one to five
 coffers and pass the phone. Immersive play requires WebGPU XR,
 hit testing, a touch overlay and alpha passthrough. Depth is automatic where
 available. Without it, furniture cannot conceal a chest or block selection. For a simulated
 room on any compatible WebGPU browser, choose **Play preview**. Drag to move,
-orbit to see around the sofa and center a nearby coffer to collect it.
+orbit to see around the sofa and tap any visible part of a nearby coffer to collect it.
 
 Read the [safe play and tracking guide](experiments/hidden-treasure/README.md)
 and [runtime evidence](docs/hidden-treasure/README.md). After building, run

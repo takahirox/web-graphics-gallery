@@ -1,3 +1,4 @@
+import { screenRay } from './camera.js';
 import { distance, Immersion, placementRadius } from './xr.js';
 export const phases = ['hide', 'pass', 'seek', 'open', 'done'];
 const blockerRadius = 0.18;
@@ -44,15 +45,14 @@ export class Game {
     // Keep the cover across further invalidations, including an immediate seek.
     if (this.phase === 'pass' || !this.ready) this.covered = true;
     if (this.pending) this.metric('input dropped', 'state changed');
-    this.discardAnchor();
-    this.pending = this.aim = this.target = null;
+    this.cancelTouch();
+    this.screen = null;
     if (!keepObstructions) {
       this.obstructions = [];
       this.sequence = 0;
     }
     if (!keepObstructions || retireReads) this.depthReads = new Map();
     this.accepted = this.sequence;
-    this.id = this.lastID = 0;
     this.notice = '';
     this.frames = [];
   }
@@ -72,6 +72,11 @@ export class Game {
     this.xr.release();
     this.renderer.resetVisibility();
     this.w.start(count);
+    if (this.mode === 'ar') {
+      this.xr.subscribe();
+      // Wait for the initial placement draw before accepting the first tap.
+      this.covered = true;
+    }
     this.invalidate();
     this.moving = false;
     this.index = 0;
@@ -115,23 +120,78 @@ export class Game {
     this.xr.release(false);
     this.update();
   }
+  cancelTouch() {
+    clearTimeout(this.touch?.timeout);
+    this.xr.cancelRay();
+    this.touch = this.pending = this.aim = this.target = null;
+    this.accepted = this.sequence;
+    this.discardAnchor();
+  }
+  beginTouch(uv) {
+    const screen = this.screen;
+    if (
+      !screen ||
+      this.touch ||
+      this.pending ||
+      !this.ready ||
+      this.covered ||
+      !['hide', 'seek'].includes(this.phase) ||
+      (this.mode === 'ar' && performance.now() - screen.seen > 220)
+    )
+      return;
+    const touch = (this.touch = {
+      uv,
+      screen,
+      ray: screenRay(screen.camera, uv),
+      start: performance.now(),
+    });
+    if (this.count) touch.pick = this.renderer.pick(screen, uv).catch(() => ({ failed: true }));
+    this.notice = '';
+    if (this.mode === 'ar' && this.aiming) this.xr.requestRay(touch);
+    return touch;
+  }
+  async releaseTouch(touch) {
+    if (!touch || touch !== this.touch || touch.released) return;
+    const tap = (touch.released = performance.now());
+    if (this.mode === 'ar' && this.phase === 'hide') {
+      touch.timeout = setTimeout(() => {
+        if (this.touch === touch) {
+          this.drop('expired');
+          this.update();
+        }
+      }, 250);
+    }
+    const picked = await touch.pick;
+    if (touch !== this.touch) return;
+    if (
+      picked?.failed ||
+      (this.mode === 'ar' && (performance.now() - tap > 250 || tap - touch.start > 500))
+    ) {
+      this.drop('expired');
+    } else if (this.phase === 'seek') {
+      this.touch = null;
+      if (picked) this.pending = { ...picked, tap, eyeKey: touch.screen.eyeKey };
+      else this.notice = 'Tap a visible chest within 1.85 m.';
+    } else if (picked) {
+      // A chest consumes the gesture even in move mode.
+      this.cancelTouch();
+      if (this.moving) this.notice = 'Choose a clear spot to move the chest.';
+      else {
+        for (let i = 0; i < this.count; i++) if (this.w.item(i, 4) === picked.id) this.index = i;
+        this.notice = 'Selected #' + (this.index + 1);
+      }
+    } else if (this.aiming) {
+      // Fast taps may end before the first hit-test frame.
+      this.pending = { ...this.aim, tap, time: this.aim?.time ?? this.xr.last };
+    } else this.cancelTouch();
+    this.update();
+  }
   action() {
     const { w, phase } = this;
     if (!this.ready || this.pending) return;
     this.notice = '';
-    if (this.aiming) {
-      const now = performance.now();
-      // The last validated hit enables the action, but the renderer has
-      // already drawn the latest filtered aim while its read is in flight.
-      // The simulated room has no aging sensor data. Its next draw still
-      // checks the frozen pose, camera motion, clearance and visibility.
-      if (this.target && this.aim && (this.mode === 'preview' || now - this.target.seen <= 220)) {
-        this.pending = { ...this.aim, tap: now };
-      } else {
-        this.metric('input dropped', 'expired');
-        this.target = null;
-      }
-    } else if (phase === 'hide') {
+    if (phase === 'hide' && !this.aiming) {
+      this.xr.unsubscribe();
       this.xr.finishProbe();
       w.pass();
       this.invalidate();
@@ -141,8 +201,7 @@ export class Game {
       if (w.seek(...this.eye)) {
         this.invalidate();
       }
-    } else if (phase === 'seek' && this.id) this.pending = { id: this.id };
-    else if (phase === 'done') this.start(this.goal);
+    } else if (phase === 'done') this.start(this.goal);
     this.update();
   }
 
@@ -159,7 +218,7 @@ export class Game {
         key,
         opening ? w.status(9) / 1000 : -1,
         i * 0.23,
-        0,
+        Number(phase === 'hide' && i === this.index),
       ]);
     }
     return list;
@@ -168,7 +227,7 @@ export class Game {
     const { w, pending, aim } = this;
     const now = performance.now();
     let candidate;
-    if (this.ready && this.aiming && !blocked) {
+    if (this.ready && this.aiming && this.touch && !blocked) {
       if (hit) {
         const gap = aim ? distance(hit.p, aim.p) : Infinity;
         const blend =
@@ -184,6 +243,10 @@ export class Game {
         distance(eye, aim.eye) < 0.14
       )
         candidate = aim;
+    }
+    if (pending && !pending.p && candidate) {
+      if (this.mode === 'ar' && time - pending.time > 220) return null;
+      Object.assign(pending, candidate);
     }
     if (pending && candidate) {
       const changed =
@@ -211,9 +274,7 @@ export class Game {
   clearSpot(p, sequence) {
     // A clear center only supersedes measurements at that spot, even
     // when it lies inside another obstruction's wider safety radius.
-    this.obstructions = this.obstructions.filter(
-      (b) => b.sequence > sequence || !sameSpot(p, b.p),
-    );
+    this.obstructions = this.obstructions.filter((b) => b.sequence > sequence || !sameSpot(p, b.p));
     for (const [id, read] of this.depthReads) {
       if (id < sequence && sameSpot(p, read.p)) this.depthReads.delete(id);
     }
@@ -245,13 +306,19 @@ export class Game {
       missing &&
       !probing &&
       (!this.target || distance(this.target.p, candidate.p) > 0.18 || time - this.lastDepth > 200)
-    )
-      candidate = null;
+    ) {
+      // The only hit may arrive while the finger is still down. releaseTouch
+      // copies the pose, its original timestamp and this clearance requirement.
+      if (pending?.submitted) candidate = null;
+      else candidate.needsClearance = true;
+    }
     const atBlocker = () =>
       candidate && this.obstructions.some(({ p, radius }) => distance(candidate.p, p) < radius);
     // Falling back to hit tests supplies no clearance for a measured veto.
     if (!allMeasured && atBlocker()) candidate = null;
     this.aim = candidate;
+    // Keep an unverified held pose out of the placement preview.
+    if (!pending && missing && candidate?.needsClearance) candidate = null;
     if (
       !candidate ||
       (this.target &&
@@ -261,17 +328,30 @@ export class Game {
     ) {
       this.target = null;
       this.accepted = sequence - 1;
-      if (pending && !candidate) this.drop('surface changed');
+      if (
+        pending &&
+        !candidate &&
+        (pending.p ||
+          input.blocked ||
+          this.mode === 'preview' ||
+          time - pending.time > 220 ||
+          performance.now() - pending.tap > 250)
+      )
+        this.drop('surface changed');
       this.update();
     }
     // Any eye can veto a hit. Only a clear center in every eye can retire it.
-    if (candidate && views.some((v) => v.depth))
-      depthReads.set(sequence, { time, p: candidate.p });
+    if (candidate && views.some((v) => v.depth)) depthReads.set(sequence, { time, p: candidate.p });
     // During negotiation a stalled first sample ages out with hit grace.
-    const waiting = candidate && !allMeasured && this.earlierDepth(candidate.p, sequence);
+    const waiting =
+      candidate &&
+      !allMeasured &&
+      (pending?.needsClearance || this.earlierDepth(candidate.p, sequence));
     const tap = pending && candidate && !pending.submitted && !waiting;
     if (tap) pending.submitted = sequence;
-    if (tap && create) this.provisional = create(candidate);
+    // For unverified poses, let trackAnchors create the anchor after clearance.
+    if (tap && create && !pending.needsClearance && !atBlocker())
+      this.provisional = create(candidate);
     const objects = this.objects();
     const reads = views.map((v) => {
       return this.renderer.draw({
@@ -280,8 +360,7 @@ export class Game {
         light,
         rays,
         placing: true,
-        requireClearance: allMeasured && atBlocker(),
-        probing,
+        requireClearance: allMeasured && (candidate?.needsClearance || atBlocker()),
         objects: missing && !probing ? [] : objects,
         hit: candidate && [...candidate.p, placementRadius],
         read: !!(
@@ -323,7 +402,7 @@ export class Game {
       }
       if (this.epoch !== epoch) return;
       this.covered = false;
-      if (probing && healthy && results.every((r) => r.pickingCovered)) this.xr.finishProbe(true);
+      if (probing && healthy) this.xr.finishProbe(true);
       if (candidate && current && (!missing || probing || !supported)) {
         this.accepted = sequence;
         if (!supported) {
@@ -349,7 +428,13 @@ export class Game {
       // Keep the frozen pose and its live-frame anchor while earlier reads
       // settle. A hole at the center cannot retire a possible foreground veto.
       const intent = this.pending;
-      if (intent?.validated && !this.earlierDepth(intent.p, intent.submitted)) {
+      // A local hit can already be in flight when selectstart arrives.
+      const native = this.touch?.native;
+      if (
+        intent?.validated &&
+        (!native || native.selected) &&
+        !this.earlierDepth(intent.p, intent.submitted)
+      ) {
         if (this.mode === 'ar' && performance.now() - intent.tap > 250) this.drop('late');
         else {
           this.pending = null;
@@ -373,17 +458,24 @@ export class Game {
   }
   drop(reason) {
     this.metric('input dropped', reason);
-    this.discardAnchor();
-    this.pending = this.target = null;
-    this.notice = 'Aim again at a clear spot.';
+    if (this.phase === 'hide' && this.touch?.uv) this.markMiss?.(this.touch.uv);
+    this.cancelTouch();
+    this.notice =
+      this.phase === 'seek' ? 'Tap a visible chest again.' : 'Try tapping a clear spot again.';
   }
   render(input) {
     const { views, eye, dt, light, rays } = input;
     this.eye = eye;
+    // The screen view is drawn last, leaving its owned attachment available
+    // for synchronous copies between XR callbacks. Retain only plain data.
+    const { camera, viewport, eyeKey } = views.at(-1);
+    const { x, y, width, height } = viewport;
+    this.screen = { camera, eyeKey, viewport: { x, y, width, height }, seen: performance.now() };
     if (this.phase === 'hide') {
       this.w.tick(dt);
       return this.hide(input);
     }
+    if (this.touch && this.touch.screen.eyeKey !== eyeKey) this.drop('view changed');
     const { epoch, frames } = this;
     const intent = frames.some((f) => f.intent) ? null : this.pending;
     const frame = { dt, eye, intent };
@@ -391,12 +483,15 @@ export class Game {
     if (frames.reduce((ms, f) => ms + f.dt, 0) > 250) this.interrupt();
     const objects = this.objects();
     const privateView = this.phase === 'pass' || this.phase === 'done';
+    // Track the contact from pointerdown, even before the CPU knows its ID.
+    const contact = this.touch?.screen ?? this.pending;
     const reads = views.map((v) =>
       this.renderer.draw({
         ...v,
         objects,
         light,
         rays,
+        confirm: !!contact && v.eyeKey === contact.eyeKey,
         blank: !this.ready,
         read: !privateView || this.covered || !!v.room,
       }),
@@ -408,7 +503,7 @@ export class Game {
         this.renderer.resetHealth();
         return;
       }
-      frame.id = results.every((r) => r.id === results[0].id) ? (results[0].id ?? 0) : 0;
+      frame.id = results.at(-1).id ?? 0;
       // Once the tap reaches the head with a result, freeze the set of
       // overlapping submissions. Later frames must not extend its wait.
       while (this.epoch === epoch && frames[0]?.id !== undefined) {
@@ -426,16 +521,14 @@ export class Game {
     const { eye } = batch.at(-1);
     const { intent } = batch[0];
     const id = batch.every((f) => f.id === batch[0].id) ? batch[0].id : 0;
-    this.id = id && id === this.lastID ? id : 0;
-    this.lastID = id;
-    // Reads beyond the frozen batch never extend the wait, but a completed
-    // one can already rule out the pick while an older read is in flight.
     if (
-      intent?.id &&
-      (this.id !== intent.id || this.frames.some((f) => f.id !== undefined && f.id !== intent.id))
+      intent &&
+      (id !== intent.id ||
+        (this.mode === 'ar' && performance.now() - intent.tap > 250) ||
+        this.frames.some((f) => f.id !== undefined && f.id !== intent.id))
     ) {
-      this.id = this.lastID = 0;
       this.pending = null;
+      this.notice = 'Tap a visible chest within 1.85 m.';
       this.update();
       return;
     }
@@ -444,7 +537,7 @@ export class Game {
       this.invalidate();
     } else if (intent) {
       this.pending = null;
-      if (this.id === intent.id && w.collect(intent.id, ...eye)) {
+      if (w.collect(intent.id, ...eye)) {
         this.invalidate();
         navigator.vibrate?.(24);
       }

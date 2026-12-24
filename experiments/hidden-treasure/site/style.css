@@ -34,7 +34,7 @@ label {
   gap: 7px;
 }
 header {
-  padding: max(14px, env(safe-area-inset-top)) 16px;
+  padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 14px max(16px, env(safe-area-inset-left));
   justify-content: space-between;
 }
 button,
@@ -160,11 +160,11 @@ h2 {
 strong {
   position: absolute;
   top: max(14px, env(safe-area-inset-top));
-  left: 12px;
+  left: max(12px, env(safe-area-inset-left));
 }
 aside {
   position: absolute;
-  right: 12px;
+  right: max(12px, env(safe-area-inset-right));
   top: 46%;
   transform: translateY(-50%);
   flex-direction: column;
@@ -178,7 +178,7 @@ footer {
   bottom: var(--pad);
   width: 100%;
   flex-direction: column;
-  padding: 0 10px;
+  padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
 }
 nav {
   justify-content: center;
@@ -191,19 +191,29 @@ nav {
   padding: 0 11px;
   font-size: 14px;
 }
-#aim {
+#miss {
   position: absolute;
-  top: 50%;
-  left: 50%;
+  pointer-events: none;
   transform: translate(-50%, -50%);
-  width: 13px;
-  height: 13px;
-  border-radius: 100%;
-  border: 2px solid #fff;
-  box-shadow: 0 0 2px 1px #061c23;
+  color: #ffda8c;
+  text-shadow: 0 1px 4px #071b20;
+  font-size: 32px;
+  opacity: 0;
 }
-#aim.lit {
-  background: #61f7da;
+/* Let gaps in the overlay reach main, including the header and footer. */
+header,
+#play {
+  pointer-events: none;
+}
+main.playing,
+#mode,
+#tip,
+strong,
+article {
+  pointer-events: auto;
+}
+main.playing {
+  user-select: none;
 }
 main:fullscreen,
 main:xr-overlay {
@@ -247,7 +257,7 @@ main.covered {
   aside {
     top: 41%;
     flex-direction: row;
-    right: 8px;
+    right: max(8px, env(safe-area-inset-right));
   }
   article {
     top: 39%;
@@ -257,7 +267,7 @@ main.covered {
     font-size: 28px;
   }
   footer {
-    bottom: 6px;
+    bottom: max(6px, env(safe-area-inset-bottom));
   }
   #tip {
     font-size: 12px;
